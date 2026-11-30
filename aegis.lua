@@ -812,17 +812,37 @@ do
         while queue[at] do
             local b = queue[at]
             at = at + 1
-            if #b.kids >= 6 then
+            local deep = 0
+            for _, k in ipairs(b.kids) do
+                if k.depth >= 4 then deep = deep + 1 end
+                queue[#queue + 1] = k
+            end
+            if deep >= 3 then
                 hips = b
                 break
             end
-            for _, k in ipairs(b.kids) do queue[#queue + 1] = k end
         end
         if not hips then return nil end
         local spine = biggest(hips)
         local legA, legB = deepest(hips.kids, spine)
-        local chest = biggest(biggest(spine))
-        if not chest or not legA or not legB or legA.depth < 4 or legB.depth < 4 then return nil end
+        if not spine or not legA or not legB or legA.depth < 4 or legB.depth < 4 then return nil end
+        local thighA, thighB = biggest(legA), biggest(legB)
+        if not thighA or not thighB or thighA.len < 0.5 or thighB.len < 0.5 then return nil end
+        local chest
+        local walk = spine
+        for _ = 1, 6 do
+            if not walk then break end
+            local long = 0
+            for _, k in ipairs(walk.kids) do
+                if (k.z <= -0.03 or k.z >= 0.03) and k.depth >= 8 then long = long + 1 end
+            end
+            if long >= 2 then
+                chest = walk
+                break
+            end
+            walk = biggest(walk)
+        end
+        if not chest then return nil end
         local neck
         local sides = {}
         for _, k in ipairs(chest.kids) do
