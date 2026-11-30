@@ -438,6 +438,7 @@ do
         if missing then return false, "the offset feed has no " .. missing end
         if Off.pos - Off.rot ~= 36 then return false, "the part layout changed" end
         Off.bone = att + 0x70
+        Off.att = att
         return true
     end
 
@@ -758,33 +759,146 @@ do
         return ent
     end
 
+    local function boneTree(inst)
+        local a = inst.Address
+        local node = { a = a, kids = {}, size = 1, depth = 0, len = 0, z = 0 }
+        local buf = mr("buffer", a + Off.att, 12)
+        if type(buf) == "string" and #buf >= 12 then
+            local x, y, z = up("<fff", buf)
+            if x == x and y == y and z == z then
+                node.len = math.sqrt(x * x + y * y + z * z)
+                node.z = z
+            end
+        end
+        for _, k in ipairs(inst:GetChildren()) do
+            if k.ClassName == "Bone" then
+                local c = boneTree(k)
+                node.kids[#node.kids + 1] = c
+                node.size = node.size + c.size
+                if c.depth + 1 > node.depth then node.depth = c.depth + 1 end
+            end
+        end
+        return node
+    end
+
+    local function biggest(node)
+        local best
+        if node then
+            for _, k in ipairs(node.kids) do
+                if not best or k.size > best.size then best = k end
+            end
+        end
+        return best
+    end
+
+    local function deepest(kids, skip)
+        local first, second
+        for _, k in ipairs(kids) do
+            if k ~= skip then
+                if not first or k.depth > first.depth or (k.depth == first.depth and k.size > first.size) then
+                    first, second = k, first
+                elseif not second or k.depth > second.depth or (k.depth == second.depth and k.size > second.size) then
+                    second = k
+                end
+            end
+        end
+        return first, second
+    end
+
+    local function rig(rootBone)
+        local tree = boneTree(rootBone)
+        local hips
+        local queue, at = { tree }, 1
+        while queue[at] do
+            local b = queue[at]
+            at = at + 1
+            if #b.kids >= 6 then
+                hips = b
+                break
+            end
+            for _, k in ipairs(b.kids) do queue[#queue + 1] = k end
+        end
+        if not hips then return nil end
+        local spine = biggest(hips)
+        local legA, legB = deepest(hips.kids, spine)
+        local chest = biggest(biggest(spine))
+        if not chest or not legA or not legB or legA.depth < 4 or legB.depth < 4 then return nil end
+        local neck
+        local sides = {}
+        for _, k in ipairs(chest.kids) do
+            if k.z > -0.03 and k.z < 0.03 then
+                if not neck or k.size > neck.size then neck = k end
+            else
+                sides[#sides + 1] = k
+            end
+        end
+        local armA, armB = deepest(sides, nil)
+        local head = biggest(neck)
+        if not neck or not head or not armA or not armB then return nil end
+        local bones = {}
+        for i = 1, NB do bones[i] = false end
+        bones[1], bones[2], bones[3], bones[4] = head.a, neck.a, chest.a, hips.a
+        local function arm(top, base)
+            local shoulder = biggest(top)
+            local elbow = biggest(biggest(shoulder))
+            if not elbow then return end
+            local wrist = elbow
+            local nxt = biggest(wrist)
+            while nxt and nxt.len >= 0.2 do
+                wrist = nxt
+                nxt = biggest(wrist)
+            end
+            bones[base], bones[base + 1] = shoulder.a, elbow.a
+            if wrist ~= elbow then bones[base + 2] = wrist.a end
+        end
+        local function leg(top, base)
+            local knee = biggest(biggest(top))
+            local ankle = biggest(biggest(knee))
+            local toes = biggest(ankle)
+            bones[base] = top.a
+            if knee then bones[base + 1] = knee.a end
+            if ankle then bones[base + 2] = ankle.a end
+            if toes then bones[base + 3] = toes.a end
+        end
+        arm(armA, 5)
+        arm(armB, 8)
+        leg(legA, 11)
+        leg(legB, 15)
+        return bones
+    end
+
+    local Failed = {}
     local function bind(list, now)
         local want
         for i = 1, #list do
             local inst = list[i].inst
-            if inst and not E.models[inst] then
+            if inst and not E.models[inst] and now - (Failed[inst] or -10) >= 5 then
                 want = want or {}
                 want[inst] = true
             end
         end
-        if not want or now - Timer.scan < 0.3 then return end
+        if not want or now - Timer.scan < 0.15 then return end
         Timer.scan = now
         for _, child in ipairs(workspace:GetChildren()) do
             local a = child.Address
             if want[a] then
-                local root = child:FindFirstChild("Gf2Root")
-                if root then
-                    local prim = mr("uintptr", root.Address + Off.prim)
-                    if type(prim) == "number" and prim > 65536 then
-                        local bones = {}
-                        for i = 1, NB do bones[i] = false end
-                        for _, d in ipairs(root:GetDescendants()) do
-                            local i = INDEX[d.Name]
-                            if i then bones[i] = d.Address end
+                local built = false
+                for _, part in ipairs(child:GetChildren()) do
+                    local first = part:FindFirstChildOfClass("Bone")
+                    if first then
+                        local prim = mr("uintptr", part.Address + Off.prim)
+                        if type(prim) == "number" and prim > 65536 then
+                            local bones = rig(first)
+                            if bones then
+                                E.models[a] = { prim = prim, b = bones, bad = 0 }
+                                built = true
+                            end
                         end
-                        E.models[a] = { prim = prim, b = bones, bad = 0 }
+                        break
                     end
                 end
+                if not built then Failed[a] = now end
+                return
             end
         end
     end
@@ -1160,7 +1274,7 @@ do
         end
     end
 
-    local Drops = { items = {}, bodies = {}, guns = {}, pool = {}, at = 0, shown = false, stamp = 0 }
+    local Drops = { items = {}, pool = {}, at = 0, shown = false, stamp = 0 }
     Drops.names = {
         [51003] = "M4", [51004] = "X12", [51005] = "Vector", [51006] = "DesertEagle", [51007] = "AK",
         [51008] = "Bryson890", [51009] = "Icarus556", [51010] = "Signal50", [51011] = "EBR14", [51012] = "HCR56",
@@ -1177,44 +1291,43 @@ do
         end
     end
     local function dropScan()
-        local list, bodies = {}, {}
-        local folder = Cfg.ammo and workspace:FindFirstChild("AmmoDrops")
-        if folder then
-            for _, model in ipairs(folder:GetChildren()) do
-                local a = model.Address
-                local body = Drops.bodies[a] or model:FindFirstChild("Body")
-                if body then
-                    bodies[a] = body
-                    local p = body.Position
-                    if p then list[#list + 1] = { a = a, x = p.X, y = p.Y, z = p.Z, gun = false, label = "Ammo" } end
-                end
-            end
-        end
-        Drops.bodies = bodies
-        local guns = {}
+        local list, kinds = {}, {}
         local names = Drops.names
-        folder = Cfg.gun and workspace:FindFirstChild("DroppedWeapons")
-        if folder then
-            for _, model in ipairs(folder:GetChildren()) do
-                local a = model.Address
-                local g = Drops.guns[a]
-                if not g then
-                    g = { drop = string.sub(model.Name, 1, 4) == "Drop" }
-                    if g.drop then
-                        g.root = model:FindFirstChild("Root")
-                        g.id = model:GetAttribute("GunsmithItemId")
+        local old = Drops.kinds or kinds
+        for _, folder in ipairs(workspace:GetChildren()) do
+            if folder.ClassName == "Folder" then
+                for _, model in ipairs(folder:GetChildren()) do
+                    local a = model.Address
+                    local d = old[a]
+                    if not d then
+                        d = { kind = "none" }
+                        if model.ClassName == "Model" then
+                            local body = model:FindFirstChild("Body")
+                            if body then
+                                d.kind, d.part = "ammo", body
+                            else
+                                local root = model:FindFirstChild("Root")
+                                local id = root and model:GetAttribute("GunsmithItemId")
+                                if id then d.kind, d.part, d.id = "gun", root, id end
+                            end
+                        end
                     end
-                end
-                guns[a] = g
-                if g.drop and g.root then
-                    local p = g.root.Position
-                    if p and p.Y > -300 then
-                        list[#list + 1] = { a = a, x = p.X, y = p.Y, z = p.Z, gun = true, label = g.id and names[g.id] or "Weapon" }
+                    kinds[a] = d
+                    if d.kind == "ammo" then
+                        if Cfg.ammo then
+                            local p = d.part.Position
+                            if p then list[#list + 1] = { a = a, x = p.X, y = p.Y, z = p.Z, gun = false, label = "Ammo" } end
+                        end
+                    elseif d.kind == "gun" and Cfg.gun then
+                        local p = d.part.Position
+                        if p and p.Y > -300 then
+                            list[#list + 1] = { a = a, x = p.X, y = p.Y, z = p.Z, gun = true, label = names[d.id] or "Weapon" }
+                        end
                     end
                 end
             end
         end
-        Drops.guns = guns
+        Drops.kinds = kinds
         Drops.pub = list
     end
     local function dropHide(it)
@@ -1306,7 +1419,6 @@ do
         end
     end
 
-    local FLY = { CS2_Flash = "Flash", CS2_Smoke = "Smoke" }
     local SMOKE_LIFE = 21
     local SMOKE_COLOR, FLY_COLOR = Color3.fromRGB(200, 200, 200), Color3.fromRGB(255, 235, 120)
     local Nades = { items = {}, known = {}, fuses = {}, pool = {}, at = 0, shown = false, stamp = 0 }
@@ -1320,47 +1432,75 @@ do
             kill(kit.dist.sh[i])
         end
     end
+    local SKIP = { kind = "skip", tries = 99 }
     local function nadeScan(now)
         local known, list, seen = Nades.known, {}, {}
         local heldNow = E.held
         for _, c in ipairs(workspace:GetChildren()) do
-            local name = c.Name
-            local fly = FLY[name]
-            if fly or name == "ThrowableEffect" then
-                local a = c.Address
-                seen[a] = true
-                local k = known[a]
-                if not k then
-                    k = { born = now, tries = 0 }
-                    known[a] = k
+            local a = c.Address
+            seen[a] = true
+            local k = known[a]
+            if not k then
+                local class = c.ClassName
+                if class == "Model" or class == "Part" then
+                    k = { born = now, tries = 0, model = class == "Model" }
+                else
+                    k = SKIP
                 end
-                if not k.kind and k.tries < 12 then
-                    k.tries = k.tries + 1
-                    if fly then
-                        if c:FindFirstChild("Gf2Root") or c:FindFirstChild("Humanoid") then
-                            k.kind = "held"
-                        else
-                            local root = c:FindFirstChild("Root")
-                            if root then
-                                k.kind, k.label, k.part = "fly", fly, root
+                known[a] = k
+            end
+            if not k.kind and k.tries < 12 then
+                k.tries = k.tries + 1
+                if k.model then
+                    local kids = c:GetChildren()
+                    if #kids > 4 then
+                        k.kind = "skip"
+                    elseif #kids > 0 then
+                        local root, mesh
+                        local meshes, human = 0, false
+                        for _, kid in ipairs(kids) do
+                            local class = kid.ClassName
+                            if class == "Humanoid" then
+                                human = true
+                            elseif class == "MeshPart" then
+                                mesh = kid
+                                meshes = meshes + 1
+                            elseif kid.Name == "Root" then
+                                root = kid
                             end
                         end
-                    elseif c:FindFirstChild("Smoke") then
-                        local p = c.Position
-                        if p then k.kind, k.x, k.y, k.z = "smoke", p.X, p.Y, p.Z end
-                    end
-                end
-                local kind = k.kind
-                if kind == "fly" then
-                    if not (heldNow and heldNow[a]) then
-                        local p = k.part.Position
-                        if p then
-                            list[#list + 1] = { id = a, label = k.label, color = FLY_COLOR, part = k.part, x = p.X, y = p.Y, z = p.Z, seen = k.born }
+                        if human or meshes ~= 1 or not root then
+                            k.kind = "skip"
+                        else
+                            local name = mesh.Name
+                            local label
+                            if string.find(name, "Flash", 1, true) then
+                                label = "Flash"
+                            elseif string.find(name, "Smoke", 1, true) then
+                                label = "Smoke"
+                            end
+                            if label then
+                                k.kind, k.label, k.part = "fly", label, root
+                            else
+                                k.kind = "skip"
+                            end
                         end
                     end
-                elseif kind == "smoke" then
-                    list[#list + 1] = { id = a, label = "Smoke", color = SMOKE_COLOR, x = k.x, y = k.y, z = k.z, born = k.born, life = SMOKE_LIFE }
+                elseif c:FindFirstChildOfClass("UnionOperation") then
+                    local p = c.Position
+                    if p then k.kind, k.x, k.y, k.z = "smoke", p.X, p.Y, p.Z end
                 end
+            end
+            local kind = k.kind
+            if kind == "fly" then
+                if not (heldNow and heldNow[a]) then
+                    local p = k.part.Position
+                    if p then
+                        list[#list + 1] = { id = a, label = k.label, color = FLY_COLOR, part = k.part, x = p.X, y = p.Y, z = p.Z, seen = k.born }
+                    end
+                end
+            elseif kind == "smoke" then
+                list[#list + 1] = { id = a, label = "Smoke", color = SMOKE_COLOR, x = k.x, y = k.y, z = k.z, born = k.born, life = SMOKE_LIFE }
             end
         end
         for a in pairs(known) do
