@@ -2079,7 +2079,7 @@ do
     end
 end
 
-local AE = { on = false, list = {}, pool = {}, color = Color3.new(1, 1, 1) }
+local AE = { on = false, list = {}, pool = {}, color = Color3.new(1, 1, 1), gate = 1 / 240 }
 do
     local W2S, V3, V2 = WorldToScreen, Vector3.new, Vector2.new
     local UP = V3(0, 2.4, 0)
@@ -2100,8 +2100,46 @@ do
         return it
     end
 
+    local mr, up = memory_read, string.unpack
+
+    local function okp(p) return type(p) == "number" and p > 0x10000 and p < 0x7F0000000000 end
+
+    local function near(buf, o, pos)
+        local x, y, z = up("<f", buf, o + 1), up("<f", buf, o + 5), up("<f", buf, o + 9)
+        return math.abs(x - pos.X) < 1.5 and math.abs(y - pos.Y) < 1.5 and math.abs(z - pos.Z) < 1.5
+    end
+
+    local function derive(heads)
+        if #heads < 2 then return nil end
+        local h1, h2 = heads[1], heads[2]
+        local p1 = h1.Position
+        local b1 = mr("buffer", h1.Address, 0x300)
+        if not p1 or type(b1) ~= "string" or #b1 ~= 0x300 then return nil end
+        local best = nil
+        for off = 0, 0x2F8, 8 do
+            local q = up("<I8", b1, off + 1)
+            if okp(q) then
+                local pb = mr("buffer", q, 0x200)
+                if type(pb) == "string" and #pb == 0x200 then
+                    for po = 0, 0x1F0, 4 do
+                        if near(pb, po, p1) then
+                            local q2 = mr("uintptr", h2.Address + off)
+                            local p2 = h2.Position
+                            local s2 = okp(q2) and mr("buffer", q2 + po, 12)
+                            if p2 and type(s2) == "string" and #s2 == 12 and near(s2, 0, p2)
+                                and (math.abs(p1.X - p2.X) + math.abs(p1.Z - p2.Z)) > 3 then
+                                best = { prim = off, pos = po }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return best
+    end
+
     function AE.collect()
-        local out = {}
+        local out, heads = {}, {}
         local me = Players.LocalPlayer
         local myName = me and me.Name
         for _, p in ipairs(Players:GetPlayers()) do
@@ -2111,21 +2149,50 @@ do
                 local head = c and c:FindFirstChild("Head")
                 if head and type(ab) == "string" and ab ~= "" then
                     out[#out + 1] = { head = head, text = ab }
+                    heads[#heads + 1] = head
                 end
+            end
+        end
+        if not AE.off and now() >= (AE.deriveAt or 0) then
+            AE.deriveAt = now() + 3
+            local ok, off = pcall(derive, heads)
+            if ok and off then AE.off = off end
+        end
+        local off = AE.off
+        if off then
+            for k = 1, #out do
+                local e = out[k]
+                local q = mr("uintptr", e.head.Address + off.prim)
+                if okp(q) then e.at = q + off.pos end
             end
         end
         AE.list = out
     end
 
     function AE.render()
+        local t = now()
+        if t - (AE.drawnAt or 0) < AE.gate then return end
+        AE.drawnAt = t
         local list = AE.on and AE.list or nil
         local n = 0
         if list then
             for i = 1, #list do
                 local e = list[i]
-                local pos = e.head.Position
+                local pos
+                if e.at then
+                    local sb = mr("buffer", e.at, 12)
+                    if type(sb) == "string" and #sb == 12 then
+                        local x, y, z = up("<f", sb, 1), up("<f", sb, 5), up("<f", sb, 9)
+                        if x == x and y == y and z == z and math.abs(x) < 100000 and math.abs(y) < 100000 and math.abs(z) < 100000 then
+                            pos = V3(x, y + 2.4, z)
+                        end
+                    end
+                else
+                    local hp = e.head.Position
+                    if hp then pos = hp + UP end
+                end
                 if pos then
-                    local sp, vis = W2S(pos + UP)
+                    local sp, vis = W2S(pos)
                     if vis and sp then
                         n = n + 1
                         local it = label(n)
@@ -2137,7 +2204,11 @@ do
                             it.col = AE.colorId
                             it.d.Color = AE.color
                         end
-                        it.d.Position = V2(math.floor(sp.X + 0.5), math.floor(sp.Y + 0.5) - 13)
+                        local px, py = math.floor(sp.X + 0.5), math.floor(sp.Y + 0.5) - 13
+                        if it.x ~= px or it.y ~= py then
+                            it.x, it.y = px, py
+                            it.d.Position = V2(px, py)
+                        end
                         if not it.shown then
                             it.shown = true
                             it.d.Visible = true
