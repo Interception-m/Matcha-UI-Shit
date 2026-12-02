@@ -291,9 +291,26 @@ do
     end
 
     local function each(tbl, fn, ctx)
-        local lsz = mr("byte", tbl + 4)
-        if type(lsz) ~= "number" or lsz > 9 then return false end
-        local node = mr("uintptr", tbl + 0x28)
+        local head = mr("buffer", tbl + 4, 4)
+        if type(head) ~= "string" or #head < 4 then return false end
+        local b1, b2, b3, b4 = string.byte(head, 1, 4)
+        local lsz = 0
+        for _, size in ipairs({ b1, b2, b3, b4 }) do
+            if size >= 1 and size <= 12 then
+                local mask = (2 ^ size - 1) % 256
+                local hits = 0
+                if b1 == mask then hits = hits + 1 end
+                if b2 == mask then hits = hits + 1 end
+                if b3 == mask then hits = hits + 1 end
+                if b4 == mask then hits = hits + 1 end
+                if hits >= 1 and (size ~= mask or hits >= 2) then
+                    lsz = size
+                    break
+                end
+            end
+        end
+        if lsz > 9 then return false end
+        local node = mr("uintptr", tbl + 0x18)
         if type(node) ~= "number" or node < 65536 then return false end
         local count = 2 ^ lsz
         local buf = mr("buffer", node, count * 32)
@@ -476,7 +493,7 @@ do
             local a = hit.addr
             if type(a) == "number" and mr("int", a + 12) == 7 then
                 local fn = mr("uintptr", a)
-                if mr("byte", fn + 4) == 1 and mr("int", fn + 0x2c) == 15 then
+                if mr("int", fn + 0x2c) == 15 then
                     local cell = mr("uintptr", fn + 0x20)
                     if type(cell) == "number" and cell > 65536 then stores[#stores + 1] = cell end
                 end
