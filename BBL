@@ -10,6 +10,16 @@ if not libOk or type(Library) ~= "table" then
     warn("gamesense_lib.lua failed to load: " .. tostring(Library))
     return
 end
+if type(Library) == "table" and type(Library.Windows) == "table" and #Library.Windows > 0 then
+    pcall(function() Library:Unload() end)
+    Library.Windows = {}
+    Library.Keybinds = {}
+    Library.Flags = {}
+    local Stale = Library.Indicators
+    if type(Stale) == "table" then
+        for i = #Stale, 1, -1 do Stale[i] = nil end
+    end
+end
 
 local CFG = {
     root = "gamesense",
@@ -75,12 +85,14 @@ local S = {
     sgOn = false,
     sgColor = "1aff33",
     aeOn = false,
+    aiOn = false,
     aeColor = "ffffff",
     trOn = false,
     trHuman = true,
     trDelay = 120,
     trSpeed = 20,
     acOn = false,
+    ciOn = false,
     acRate = 50,
     animFrom = nil,
     animPatch = nil,
@@ -127,18 +139,6 @@ local function saveState()
         "auto=" .. (S.auto and "1" or "0"),
         "same=" .. (S.sameAnim and "1" or "0"),
         "acc=" .. (S.hideAcc and "0" or "1"),
-        "fx=" .. (S.fxOn and "1" or "0"),
-        "fxc=" .. tostring(S.fxColor),
-        "sg=" .. (S.sgOn and "1" or "0"),
-        "sgc=" .. tostring(S.sgColor),
-        "ae=" .. (S.aeOn and "1" or "0"),
-        "aec=" .. tostring(S.aeColor),
-        "tr=" .. (S.trOn and "1" or "0"),
-        "trh=" .. (S.trHuman and "1" or "0"),
-        "trd=" .. tostring(S.trDelay),
-        "trs=" .. tostring(S.trSpeed),
-        "ac=" .. (S.acOn and "1" or "0"),
-        "acr=" .. tostring(S.acRate),
         "anim=" .. (S.animFrom or ""),
     }
     pcall(writefile, CFG.dir .. "/skins_state.txt", table.concat(t, "\n"))
@@ -152,18 +152,6 @@ local function loadState()
         if k == "target" and v ~= "" then S.target = v end
         if k == "auto" then S.auto = v == "1" end
         if k == "acc" then S.hideAcc = v == "0" end
-        if k == "fx" then S.fxOn = v == "1" end
-        if k == "fxc" and string.match(v, "^%x%x%x%x%x%x$") then S.fxColor = v end
-        if k == "sg" then S.sgOn = v == "1" end
-        if k == "sgc" and string.match(v, "^%x%x%x%x%x%x$") then S.sgColor = v end
-        if k == "ae" then S.aeOn = v == "1" end
-        if k == "aec" and string.match(v, "^%x%x%x%x%x%x$") then S.aeColor = v end
-        if k == "tr" then S.trOn = v == "1" end
-        if k == "trh" then S.trHuman = v == "1" end
-        if k == "trd" and tonumber(v) then S.trDelay = math.clamp(math.floor(tonumber(v) + 0.5), 0, 500) end
-        if k == "trs" and tonumber(v) then S.trSpeed = math.clamp(math.floor(tonumber(v) + 0.5), 0, 50) end
-        if k == "ac" then S.acOn = v == "1" end
-        if k == "acr" and tonumber(v) then S.acRate = math.clamp(math.floor(tonumber(v) + 0.5), 0, 200) end
         if k == "anim" and v ~= "" then S.animFrom = v end
     end
 end
@@ -2787,7 +2775,7 @@ do
     end
 end
 
-local AE = { on = false, list = {}, pool = {}, color = Color3.new(1, 1, 1), gate = 1 / 240 }
+local AE = { on = false, icons = false, list = {}, pool = {}, color = Color3.new(1, 1, 1), gate = 1 / 240, iconOf = {}, size = 26 }
 do
     local W2S, V3, V2 = WorldToScreen, Vector3.new, Vector2.new
     local UP = V3(0, 2.4, 0)
@@ -2806,6 +2794,48 @@ do
             AE.pool[i] = it
         end
         return it
+    end
+
+    local function iconFor(name)
+        local src = AE.iconOf[name]
+        if src ~= nil then return src or nil end
+        if not AE.pack then return nil end
+        src = false
+        pcall(function()
+            local folder = game:GetService("ReplicatedStorage").Misc.DataAbilities
+            local item = folder:FindFirstChild(name)
+            local icon = item and item:GetAttribute("Icon")
+            local id = type(icon) == "string" and string.match(icon, "(%d+)%s*$")
+            if id then
+                local key = "rbxassetid://" .. id
+                local hex = AE.pack[id]
+                local Img = Library.Internal and Library.Internal.Img
+                if type(hex) == "string" and #hex > 32 and Img and Img.cache then
+                    src = key
+                end
+                if src and not Img.cache[src] then
+                    local data = string.gsub(hex, "%x%x", function(h) return string.char(tonumber(h, 16)) end)
+                    Img.cache[src] = { data = data, pending = false }
+                end
+            end
+        end)
+        AE.iconOf[name] = src
+        return src or nil
+    end
+
+    AE.iconFor = iconFor
+
+    local function picture(it)
+        local g = it.img
+        if not g then
+            local d = Drawing.new("Image")
+            d.Visible = false
+            d.ZIndex = 1
+            d.Size = V2(AE.size, AE.size)
+            g = { d = d, src = nil, shown = false }
+            it.img = g
+        end
+        return g
     end
 
     local mr, up = memory_read, string.unpack
@@ -2856,7 +2886,7 @@ do
                 local c = p.Character
                 local head = c and c:FindFirstChild("Head")
                 if head and type(ab) == "string" and ab ~= "" then
-                    out[#out + 1] = { head = head, text = ab }
+                    out[#out + 1] = { head = head, text = ab, icon = AE.icons and iconFor(ab) or nil }
                     heads[#heads + 1] = head
                 end
             end
@@ -2881,8 +2911,9 @@ do
         local t = now()
         if t - (AE.drawnAt or 0) < AE.gate then return end
         AE.drawnAt = t
-        local list = AE.on and AE.list or nil
+        local list = (AE.on or AE.icons) and AE.list or nil
         local n = 0
+        local Img = AE.icons and Library.Internal and Library.Internal.Img or nil
         if list then
             for i = 1, #list do
                 local e = list[i]
@@ -2917,9 +2948,38 @@ do
                             it.x, it.y = px, py
                             it.d.Position = V2(px, py)
                         end
-                        if not it.shown then
-                            it.shown = true
-                            it.d.Visible = true
+                        if AE.on ~= it.shown then
+                            it.shown = AE.on
+                            it.d.Visible = AE.on
+                        end
+                        local drew = false
+                        if Img and e.icon then
+                            local data = Img.get(e.icon)
+                            if data then
+                                local g = picture(it)
+                                local fine = true
+                                if g.src ~= e.icon then
+                                    fine = pcall(function() g.d.Data = data end)
+                                    if fine then g.src = e.icon end
+                                end
+                                if fine then
+                                    local gx = px - math.floor(AE.size / 2)
+                                    local gy = py - AE.size - (AE.on and 9 or -6)
+                                    if g.x ~= gx or g.y ~= gy then
+                                        g.x, g.y = gx, gy
+                                        g.d.Position = V2(gx, gy)
+                                    end
+                                    if not g.shown then
+                                        g.shown = true
+                                        g.d.Visible = true
+                                    end
+                                    drew = true
+                                end
+                            end
+                        end
+                        if not drew and it.img and it.img.shown then
+                            it.img.shown = false
+                            it.img.d.Visible = false
                         end
                     end
                 end
@@ -2931,13 +2991,22 @@ do
                 it.shown = false
                 it.d.Visible = false
             end
+            if it.img and it.img.shown then
+                it.img.shown = false
+                it.img.d.Visible = false
+            end
         end
     end
 
     function AE.clear()
+        for i = 1, #AE.pool do
+            local it = AE.pool[i]
+            if it.img then pcall(function() it.img.d:Remove() end) end
+        end
         for i = 1, #AE.pool do pcall(function() AE.pool[i].d:Remove() end) end
         AE.pool = {}
         AE.list = {}
+        if AE.ci then AE.ci.clear() end
     end
 
     function AE.setHex(h)
@@ -3039,6 +3108,10 @@ end
 Library.UI.Name = "gamesneeze"
 Library.UI.NameSplit = 4
 Library.UI.WatermarkClock = false
+Library.ConfigFolder = "gamesense/blade ball/configs"
+pcall(function()
+    if not isfolder(Library.ConfigFolder) then makefolder(Library.ConfigFolder) end
+end)
 local Window = Library:Window({ CloseBind = Enum.KeyCode.Insert })
 local VisualsTab = Window:CreateTab({ Icon = "visuals", Name = "VISUALS" })
 local SkinsTab = Window:CreateTab({ Icon = "skins", Name = "SKINS" })
@@ -3160,6 +3233,7 @@ do
 
     AE.setHex(S.aeColor)
     AE.on = S.aeOn
+    AE.icons = S.aiOn
     local Esp = Effects
     Esp:Toggle({ Name = "Ability names", Flag = "esp_ability", Default = S.aeOn, Callback = function(v)
         if not UI.ready then return end
@@ -3181,6 +3255,13 @@ do
         end,
     })
 
+    Esp:Toggle({ Name = "Ability icons", Flag = "esp_ability_icons", Default = S.aiOn, Callback = function(v)
+        if not UI.ready then return end
+        S.aiOn = v == true
+        AE.icons = S.aiOn
+        saveState()
+    end })
+
     effect("Infinity color", "fx_infinity", FX.inf, "fxOn", "fxColor")
     effect("Singularity color", "fx_singularity", FX.sing, "sgOn", "sgColor")
 
@@ -3191,7 +3272,7 @@ do
         TR.was = false
         TR.fireAt = nil
         saveState()
-    end }):Keybind({ Flag = "trigger_key", Mode = "On hotkey", UseMode = true, Default = "E" })
+    end }):Keybind({ Flag = "trigger_key", Mode = "On hotkey", UseMode = true, Default = "E", Indicator = "TB" })
     Trig:Toggle({ Name = "Humanised input", Flag = "trigger_human", Default = S.trHuman, Callback = function(v)
         if not UI.ready then return end
         S.trHuman = v == true
@@ -3221,7 +3302,7 @@ do
         if not UI.ready then return end
         S.acOn = v == true
         saveState()
-    end }):Keybind({ Flag = "autoclick_key", Mode = "On hotkey", UseMode = true })
+    end }):Keybind({ Flag = "autoclick_key", Mode = "On hotkey", UseMode = true, Indicator = "AUTO" })
     Auto:Slider({ Name = "Clicks per second", Flag = "autoclick_rate", Min = 0, Max = 200, Default = S.acRate, Decimal = 1, Ending = "c/s", Callback = function(v)
         if not UI.ready then return end
         local n = tonumber(v)
@@ -3231,7 +3312,7 @@ do
         end
     end })
 
-    local Settings = Box(MiscTab, "Settings", 0, 12, 0, 24)
+    local Settings = Box(MiscTab, "Settings", 12, 12, 0, 24)
     Settings:Label({ Message = "Menu key" }):Keybind({
         Flag = "settings_menu_key", Default = 0x2D, UseMode = false,
         Callback = function(Value) Library.UI.CloseBind = Value end,
@@ -3243,8 +3324,23 @@ do
     Settings:Toggle({ Name = "Watermark", Flag = "settings_watermark", Default = true, Callback = function(State)
         Library:ToggleWatermark(State)
     end })
+    Settings:Toggle({ Name = "Indicators", Flag = "settings_center_indicators", Default = S.ciOn, Callback = function(State)
+        if not UI.ready then return end
+        S.ciOn = State == true
+        Library:ToggleIndicators(not S.ciOn)
+        saveState()
+    end })
+    if S.ciOn then Library:ToggleIndicators(false) end
     Settings:Button({ Name = "Reload sword list", Callback = reloadList })
     Settings:Button({ Name = "Unload", Callback = function() task.spawn(S.stop) end })
+
+    local Presets = Box(MiscTab, "Presets", 0, 12, 0, 24)
+    if W.list then W.list.NoConfig = true end
+    if Presets.ConfigPanel then
+        Presets:ConfigPanel({ Flag = "config" })
+    else
+        Presets:Label({ Message = "Update gamesense_lib for presets" })
+    end
 end
 
 do
@@ -3265,12 +3361,30 @@ end
 do
     local Img = Library.Internal and Library.Internal.Img
     if Img and Img.diskPath then
-        Img.diskPath = function(id) return CFG.icons .. "/" .. id .. ".txt" end
+        Img.diskPath = function(id)
+            return CFG.icons .. "/" .. id .. ".txt"
+        end
     end
 end
 
 UI.ready = true
 Library:Init()
+
+task.spawn(function()
+    local okh, body = pcall(function()
+        return game:HttpGet("https://raw.githubusercontent.com/Interception-m/Matcha-UI-Shit/refs/heads/main/BBL_Abilities")
+    end)
+    if not okh or type(body) ~= "string" then return end
+    local pack = {}
+    local okp = pcall(function()
+        for id, hex in string.gmatch(body, '%["(%d+)"%]%s*=%s*"(%x+)"') do
+            pack[id] = hex
+        end
+    end)
+    if not okp then return end
+    AE.pack = pack
+end)
+
 
 local function syncList()
     local list = UI.w.list
@@ -3373,7 +3487,7 @@ end
 task.spawn(function()
     local warned = false
     while S.running do
-        if AE.on then
+        if AE.on or AE.icons then
             local ok, err = pcall(AE.collect)
             if not ok and not warned then
                 warned = true
@@ -3387,11 +3501,160 @@ task.spawn(function()
     end
 end)
 
+local CI = { pool = {}, gap = 13, drop = 18 }
+AE.ci = CI
+do
+    local V2 = Vector2.new
+
+    local function line(i)
+        local it = CI.pool[i]
+        if not it then
+            local d = Drawing.new("Text")
+            d.Size = 13
+            d.Center = false
+            d.Outline = true
+            d.Font = Drawing.Fonts and Drawing.Fonts.UI or 0
+            d.Color = Color3.new(1, 1, 1)
+            d.ZIndex = 2
+            d.Visible = false
+            it = { d = d, shown = false }
+            CI.pool[i] = it
+            if i > (CI.count or 0) then CI.count = i end
+        end
+        return it
+    end
+
+    local function part(i, text)
+        local it = CI.head and CI.head[i]
+        if not it then
+            local d = Drawing.new("Text")
+            d.Size = 13
+            d.Center = false
+            d.Outline = true
+            d.Font = Drawing.Fonts and Drawing.Fonts.UI or 0
+            d.Color = Color3.new(1, 1, 1)
+            d.ZIndex = 2
+            d.Text = text
+            d.Visible = false
+            local w = #text * 7
+            it = { d = d, shown = false, w = w }
+            CI.head = CI.head or {}
+            CI.head[i] = it
+        end
+        return it
+    end
+
+    local function accent()
+        local acc = Library.Theme and Library.Theme.Default and Library.Theme.Default.Accent
+        if acc == CI.accSrc then return CI.acc end
+        CI.accSrc = acc
+        local col = acc
+        if type(acc) == "number" then
+            col = Color3.fromRGB(math.floor(acc / 65536) % 256, math.floor(acc / 256) % 256, acc % 256)
+        end
+        CI.acc = col
+        CI.accId = (CI.accId or 0) + 1
+        return col
+    end
+
+    local function show(it, x, y)
+        if it.x ~= x or it.y ~= y then
+            it.x, it.y = x, y
+            it.d.Position = V2(x, y)
+        end
+        if not it.shown then
+            it.shown = true
+            it.d.Visible = true
+        end
+    end
+
+    local function hide(it)
+        if it and it.shown then
+            it.shown = false
+            it.d.Visible = false
+        end
+    end
+
+    local function held(kb, always)
+        if not kb then return false end
+        local ok, res = pcall(function()
+            if always and kb.Mode == "Always on" then return true end
+            return kb.Key ~= nil and kb:Active() == true
+        end)
+        return ok and res == true
+    end
+
+    function CI.render()
+        local n, on = 0, false
+        local LU = S.ciOn and Library.Internal and Library.Internal.UI or nil
+        local vw, vh = LU and LU.vw, LU and LU.vh
+        if type(vw) == "number" and type(vh) == "number" and vw > 0 then
+            local rows = { "" }
+            if S.trOn and held(UI.w.trKey, true) then rows[#rows + 1] = "tb" end
+            if S.acOn and S.acRate > 0 and held(UI.w.acKey, true) then rows[#rows + 1] = "auto" end
+            local x = math.floor(vw / 2 + 0.5)
+            local y = math.floor(vh / 2 + 0.5) + CI.drop
+            local a, b = part(1, "game"), part(2, "sneeze")
+            local col = accent()
+            if col ~= nil and b.col ~= CI.accId then
+                if pcall(function() b.d.Color = col end) then b.col = CI.accId end
+            end
+            local hx = x - math.floor((a.w + b.w) / 2)
+            show(a, hx, y)
+            show(b, hx + a.w, y)
+            CI.headOn = true
+            on = true
+            for i = 2, #rows do
+                n = i
+                local it = line(i)
+                if it.text ~= rows[i] then
+                    it.text = rows[i]
+                    it.d.Text = rows[i]
+                end
+                local py = y + (i - 1) * CI.gap
+                local px = x - math.floor(#rows[i] * 7 / 2)
+                if it.x ~= px or it.y ~= py then
+                    it.x, it.y = px, py
+                    it.d.Position = V2(px, py)
+                end
+                if not it.shown then
+                    it.shown = true
+                    it.d.Visible = true
+                end
+            end
+        end
+        if not on and CI.headOn then
+            CI.headOn = false
+            hide(CI.head[1])
+            hide(CI.head[2])
+        end
+        for i = math.max(n, 1) + 1, CI.count or 0 do
+            hide(CI.pool[i])
+        end
+    end
+
+    function CI.clear()
+        for i = 2, CI.count or 0 do
+            if CI.pool[i] then pcall(function() CI.pool[i].d:Remove() end) end
+        end
+        if CI.head then
+            for i = 1, 2 do
+                if CI.head[i] then pcall(function() CI.head[i].d:Remove() end) end
+            end
+        end
+        CI.pool = {}
+        CI.count = 0
+        CI.head = nil
+        CI.headOn = false
+    end
+end
+
 do
     local warned = false
     local okc, conn = pcall(function()
         return game:GetService("RunService").RenderStepped:Connect(function()
             if not S.running then return end
+            pcall(CI.render)
             local ok, err = pcall(AE.render)
             if not ok and not warned then
                 warned = true
