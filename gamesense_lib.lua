@@ -3282,7 +3282,7 @@ function Sections:ConfigPanel(Options)
     local store = {}
     local list, name
     local function autoPath()
-        return Library.ConfigFolder .. "/_autoload.auto"
+        return Library.ConfigFolder .. "/_autoload.txt"
     end
     local function typed()
         local text = name:Get()
