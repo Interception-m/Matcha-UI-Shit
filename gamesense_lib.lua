@@ -1425,6 +1425,7 @@ function Library:Disable()
 end
 
 function Library:Unload()
+    Library.ConfigPanels = nil
     if not Library.Running and D.dead then return end
     Library.Running = false
     Library.Unloaded = true
@@ -3272,6 +3273,120 @@ function Sections:Label(Options) return Library:Label(Options or {}, self) end
 function Sections:TextBox(Options) return Library:TextBox(Options or {}, self) end
 function Sections:List(Options) return Library:List(Options or {}, self) end
 function Sections:Button(Options) return Library:Button(Options or {}, self) end
+
+function Sections:ConfigPanel(Options)
+    Options = Options or {}
+    local prefix = tostring(Options.Flag or "config")
+    local apply = Options.Apply
+    local panel = { Baseline = nil, Auto = nil, Buttons = {} }
+    local store = {}
+    local list, name
+    local function autoPath()
+        return Library.ConfigFolder .. "/_autoload.auto"
+    end
+    local function typed()
+        local text = name:Get()
+        if type(text) ~= "string" or text == "" or #text >= 64 then return nil end
+        return text
+    end
+    local function mark(active)
+        list:SetMarked(nil)
+        if active then list:SetMarked(active, true) end
+    end
+    local function read(preset)
+        if store[preset] then return store[preset] end
+        local path = Library:ConfigPath(preset)
+        local found, data = pcall(function()
+            if isfile(path) then return readfile(path) end
+            return nil
+        end)
+        if found and type(data) == "string" and data ~= "" then return data end
+        return nil
+    end
+    local function load(data)
+        if type(apply) == "function" then
+            local ok, res = pcall(apply, data)
+            return ok and res ~= false
+        end
+        return Library:LoadConfig(data)
+    end
+    function panel:Load(preset)
+        local data = preset and read(preset)
+        if not data then return false end
+        if load(data) then
+            mark(preset)
+            return true
+        end
+        return false
+    end
+    function panel:Capture()
+        panel.Baseline = Library:GetConfig(true)
+    end
+    list = self:List({
+        Flag = prefix .. "_presets", Size = Options.Size or 126, Bound = false,
+        Callback = function(selected)
+            if name and type(selected) == "string" and #selected <= 63 then name:Set(selected) end
+        end,
+    })
+    list.NoConfig = true
+    name = self:TextBox({ Flag = prefix .. "_name" })
+    name.NoConfig = true
+    panel.Buttons["Load"] = self:Button({ Name = "Load", Callback = function()
+        panel:Load(typed())
+    end })
+    panel.Buttons["Save"] = self:Button({ Name = "Save", Callback = function()
+        local preset = typed()
+        if not preset then return end
+        local data = Library:GetConfig(true)
+        store[preset] = data
+        pcall(writefile, Library:ConfigPath(preset), data)
+        if not list:Find(preset) then list:AddValue(preset) end
+        list:Select(preset)
+        mark(preset)
+    end })
+    panel.Buttons["Delete"] = self:Button({ Name = "Delete", Callback = function()
+        local preset = name:Get()
+        if type(preset) ~= "string" or preset == "" then return end
+        store[preset] = nil
+        pcall(delfile, Library:ConfigPath(preset))
+        list:RemoveValue(preset)
+        if panel.Auto == preset then
+            panel.Auto = nil
+            pcall(delfile, autoPath())
+        end
+    end })
+    panel.Buttons["Reset"] = self:Button({ Name = "Reset", Callback = function()
+        if panel.Baseline then load(panel.Baseline) end
+        mark(nil)
+    end })
+    panel.Buttons["Set autoload"] = self:Button({ Name = "Set autoload", Callback = function()
+        local preset = typed()
+        if not preset or not read(preset) then
+            Library:Notify({ Message = "Autoload: save the preset first", Delay = 3 })
+            return
+        end
+        if panel.Auto == preset then
+            panel.Auto = nil
+            pcall(delfile, autoPath())
+            Library:Notify({ Message = "Autoload cleared", Delay = 3 })
+        else
+            panel.Auto = preset
+            pcall(writefile, autoPath(), preset)
+            Library:Notify({ Message = "Autoload set to " .. preset, Delay = 3 })
+        end
+    end })
+    for _, preset in ipairs(Library:ListConfigs()) do list:AddValue(preset) end
+    pcall(function()
+        if isfile(autoPath()) then
+            local saved = readfile(autoPath())
+            if type(saved) == "string" and saved ~= "" and #saved < 64 then panel.Auto = saved end
+        end
+    end)
+    panel.List, panel.Name = list, name
+    Library.ConfigPanels = Library.ConfigPanels or {}
+    Library.ConfigPanels[#Library.ConfigPanels + 1] = panel
+    return panel
+end
 
 local Grid = { res = {} }
 
@@ -5188,6 +5303,17 @@ end
 
 function Library:Init()
     Library.UI.Initialized = true
+    local panels = Library.ConfigPanels
+    if panels then
+        for i = 1, #panels do
+            local panel = panels[i]
+            if not panel.Baseline then pcall(panel.Capture, panel) end
+            if panel.Auto and not panel.Loaded then
+                panel.Loaded = true
+                pcall(panel.Load, panel, panel.Auto)
+            end
+        end
+    end
     Library:Start()
 end
 
