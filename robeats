@@ -1,8 +1,3 @@
-do
-    local Old = _G.RoBeatsAuto
-    if type(Old) == "table" and type(Old.stop) == "function" then pcall(Old.stop) end
-end
-
 local ok, Library = pcall(function()
     loadstring(game:HttpGet("https://raw.githubusercontent.com/Interception-m/Matcha-UI-Shit/refs/heads/main/gamesense_lib.lua"))()
     return _G.Library
@@ -41,7 +36,6 @@ local State = { alive = true, held = {}, lanes = {}, speed = 0, mix = false, err
 local Discs = {}
 local Bodies = {}
 local Holds = {}
-local API = { state = State }
 
 local function rollErr()
     local low, high = 0, 8
@@ -78,15 +72,11 @@ local function releaseAll()
     State.held = {}
 end
 
-function API.stop()
+local function stop()
     if not State.alive then return end
     State.alive = false
     releaseAll()
-    pcall(function() Library:Unload() end)
-    if _G.RoBeatsAuto == API then _G.RoBeatsAuto = nil end
 end
-
-_G.RoBeatsAuto = API
 
 Library.UI.Name = "robeatsauto"
 Library.UI.NameSplit = 7
@@ -357,7 +347,7 @@ task.spawn(function()
     local nextFind, nextUi, lastPoll, onTrack = 0, 0, 0, 0
     while State.alive do
         if Library.Unloaded or not Library.Running then
-            API.stop()
+            stop()
             break
         end
         local now = clock()
