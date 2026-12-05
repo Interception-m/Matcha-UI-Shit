@@ -1,0 +1,438 @@
+do
+    local Old = _G.RoBeatsAuto
+    if type(Old) == "table" and type(Old.stop) == "function" then pcall(Old.stop) end
+end
+
+local ok, Library = pcall(function()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/Interception-m/Matcha-UI-Shit/refs/heads/main/gamesense_lib.lua"))()
+    return _G.Library
+end)
+if not ok or type(Library) ~= "table" then
+    warn("gamesense_lib.lua failed to load: " .. tostring(Library))
+    return
+end
+if type(Library.Windows) == "table" and #Library.Windows > 0 then
+    pcall(function() Library:Unload() end)
+    Library.Windows = {}
+    Library.Keybinds = {}
+    Library.Flags = {}
+    local Stale = Library.Indicators
+    if type(Stale) == "table" then
+        for i = #Stale, 1, -1 do Stale[i] = nil end
+    end
+end
+
+local clock = os.clock
+local abs = math.abs
+local sqrt = math.sqrt
+local rd = memory_read
+
+local OFF = { color = 0xC0, alpha = 0xCC, axisX = 0x108, axisZ = 0x120, x = 0x124, z = 0x12C, height = 0x194, radius = 0x19C }
+local GAP = 0.008
+
+local VK = {
+    Zero = 0x30, One = 0x31, Two = 0x32, Three = 0x33, Four = 0x34, Five = 0x35, Six = 0x36, Seven = 0x37, Eight = 0x38, Nine = 0x39,
+    Semicolon = 0xBA, Quote = 0xDE, Comma = 0xBC, Period = 0xBE, Slash = 0xBF, LeftBracket = 0xDB, RightBracket = 0xDD,
+    BackSlash = 0xDC, Minus = 0xBD, Equals = 0xBB, Space = 0x20,
+}
+for code = 65, 90 do VK[string.char(code)] = code end
+
+local State = { alive = true, held = {}, lanes = {}, speed = 0, mix = false, err = "none" }
+local Discs = {}
+local Bodies = {}
+local Holds = {}
+local API = { state = State }
+
+local function rollErr()
+    local low, high = 0, 8
+    if State.mix and math.random() < 0.1 then low, high = 58, 72 end
+    local err = (low + math.random() * (high - low)) / 1000
+    if math.random() < 0.5 then err = -err end
+    return err
+end
+
+local function release(lane)
+    local vk = lane.vk
+    if vk and State.held[vk] then
+        State.held[vk] = nil
+        pcall(keyrelease, vk)
+        lane.upAt = clock()
+    end
+end
+
+local function stopHold(lane)
+    lane.holding = false
+    lane.holdIdx = nil
+    lane.relAt = nil
+    release(lane)
+end
+
+local function releaseAll()
+    for i = 1, #State.lanes do
+        local lane = State.lanes[i]
+        lane.until_ = nil
+        lane.pending = nil
+        stopHold(lane)
+    end
+    for vk in pairs(State.held) do pcall(keyrelease, vk) end
+    State.held = {}
+end
+
+function API.stop()
+    if not State.alive then return end
+    State.alive = false
+    releaseAll()
+    pcall(function() Library:Unload() end)
+    if _G.RoBeatsAuto == API then _G.RoBeatsAuto = nil end
+end
+
+_G.RoBeatsAuto = API
+
+Library.UI.Name = "robeatsauto"
+Library.UI.NameSplit = 7
+Library.UI.WatermarkClock = false
+Library.ConfigFolder = "gamesense/RoBeatsConfigs"
+pcall(function()
+    if not isfolder(Library.ConfigFolder) then makefolder(Library.ConfigFolder) end
+end)
+
+local Window = Library:Window({ CloseBind = Enum.KeyCode.Insert })
+local Main = Window:CreateTab({ Icon = "misc", Name = "ROBEATS" })
+Window:SetTab(1)
+
+local Box = Main:Section({ Name = "RoBeats", Grid = { 0, 24, 0, 24 } })
+local Enabled = Box:Toggle({ Name = "Auto play", Flag = "rb_enabled", Default = true })
+local Mix = Box:Toggle({ Name = "Mix greats in", Flag = "rb_mix_greats", Default = false })
+local Status = Box:Label({ Message = "Waiting for a song" })
+
+Library:Init()
+
+local function active()
+    if Enabled.State ~= true then return false end
+    local good, focused = pcall(isrbxactive)
+    return not (good and focused == false)
+end
+
+local function findScene()
+    local pool, ui = nil, nil
+    local kids = workspace:GetChildren()
+    for i = 1, #kids do
+        local kid = kids[i]
+        if kid.ClassName == "Folder" then
+            if kid:FindFirstChild("ControlPopup") then
+                ui = kid
+            elseif not pool and kid:FindFirstChildOfClass("CylinderHandleAdornment") then
+                pool = kid
+            end
+        end
+    end
+    return pool, ui
+end
+
+local function readPool(pool)
+    local list = {}
+    local kids = pool:GetChildren()
+    for i = 1, #kids do
+        local kid = kids[i]
+        local addr = kid.ClassName == "CylinderHandleAdornment" and kid.Address
+        if type(addr) == "number" and addr > 0 then list[#list + 1] = addr end
+    end
+    return list
+end
+
+local function readLanes(ui)
+    local lanes = {}
+    local kids = ui:GetChildren()
+    for i = 1, #kids do
+        local kid = kids[i]
+        if kid.Name == "ControlPopup" then
+            local pos = kid.Position
+            local gui = kid:FindFirstChild("SurfaceGui")
+            local frame = gui and gui:FindFirstChild("Frame")
+            local parts = frame and frame:GetChildren() or {}
+            for k = 1, #parts do
+                local part = parts[k]
+                local text = part.ClassName == "TextLabel" and part.Text
+                if pos and type(text) == "string" and text ~= "" then
+                    lanes[#lanes + 1] = { x = pos.X, z = pos.Z, vk = VK[text] or VK[string.upper(text)], holding = false }
+                    break
+                end
+            end
+        end
+    end
+    return lanes
+end
+
+local function down(lane, now, hold)
+    if not lane.vk then return false end
+    release(lane)
+    if not pcall(keypress, lane.vk) then return false end
+    State.held[lane.vk] = true
+    lane.until_ = hold and (now + hold) or nil
+    return true
+end
+
+local function startHold(lane, now, idx)
+    if not down(lane, now, nil) then return end
+    lane.holding = true
+    lane.holdIdx = idx
+    lane.holdStart = now
+    lane.holdSeen = now
+    lane.relAt = nil
+end
+
+local function press(lane, now, idx)
+    if not active() then return end
+    if lane.holding then stopHold(lane) end
+    if lane.vk and (State.held[lane.vk] or (lane.upAt and now - lane.upAt < GAP)) then
+        release(lane)
+        lane.until_ = nil
+        lane.pending = { at = now + GAP, idx = idx }
+    elseif idx then
+        startHold(lane, now, idx)
+    else
+        down(lane, now, 0.03)
+    end
+end
+
+local function pickLane(x, z, vx, vz, speed)
+    local lanes = State.lanes
+    local ux, uz = vx / speed, vz / speed
+    local best, bestD = nil, 1.4
+    for i = 1, #lanes do
+        local lane = lanes[i]
+        local perp = abs((lane.x - x) * uz - (lane.z - z) * ux)
+        if perp < bestD then best, bestD = lane, perp end
+    end
+    return best
+end
+
+local function laneOfBody(b)
+    local lanes = State.lanes
+    local best, bestD = nil, 1
+    for i = 1, #lanes do
+        local lane = lanes[i]
+        local perp = abs((lane.x - b.x) * b.az - (lane.z - b.z) * b.ax)
+        if perp < bestD then best, bestD = lane, perp end
+    end
+    if not best then return nil, 0, 0 end
+    local half = b.h / 2
+    local x1, z1 = b.x + b.ax * half - best.x, b.z + b.az * half - best.z
+    local x2, z2 = b.x - b.ax * half - best.x, b.z - b.az * half - best.z
+    local d1, d2 = sqrt(x1 * x1 + z1 * z1), sqrt(x2 * x2 + z2 * z2)
+    return best, math.min(d1, d2), math.max(d1, d2)
+end
+
+local function scanBodies(now)
+    local speed = State.speed > 1 and State.speed or 52
+    local seen = {}
+    for i = 1, #Bodies do
+        local b = Bodies[i]
+        local lane, near, far = laneOfBody(b)
+        if lane then
+            seen[b.idx] = true
+            local st = Holds[b.idx]
+            if st and (now - st.t > 0.15 or st.lane ~= lane or near > st.near + 3 or (st.alpha > 0.5 and b.alpha < 0.5)) then st = nil end
+            if not st then
+                st = { lane = lane, near0 = near, done = false, err = rollErr() }
+                Holds[b.idx] = st
+            end
+            st.prevNear, st.prevFar = st.near, st.far
+            st.t, st.near, st.far, st.alpha = now, near, far, b.alpha
+            if near < st.near0 - 0.3 then st.moving = true end
+            if st.moving and not st.done then
+                if st.prevNear and st.prevNear < 1.5 and near > st.prevNear + 0.02 then st.passed = true end
+                if far > 1.2 and b.alpha < 0.5 then
+                    local left = near / speed
+                    if st.passed then left = -left end
+                    if left <= 0.004 - st.err then
+                        st.done = true
+                        if left >= -0.12 then press(lane, now, b.idx) end
+                    end
+                end
+            end
+        end
+    end
+    local lanes = State.lanes
+    for i = 1, #lanes do
+        local lane = lanes[i]
+        if lane.holding then
+            local st = seen[lane.holdIdx] and Holds[lane.holdIdx] or nil
+            if st and st.prevFar and st.far < st.prevFar - 0.01 and st.far < 12 then
+                lane.relAt = now + st.far / speed
+            end
+            local stop = lane.relAt and now >= lane.relAt - 0.003
+            if st then
+                lane.holdSeen = now
+                if st.alpha > 0.5 or st.far / speed <= 0.010 then stop = true end
+                if st.prevFar and st.prevFar < 4 and st.far > st.prevFar + 0.1 then stop = true end
+                if now - lane.holdStart > 0.25 and st.near > 4 then stop = true end
+            elseif now - lane.holdSeen > 0.12 then
+                stop = true
+            end
+            if stop or now - lane.holdStart > 30 or not active() then stopHold(lane) end
+        end
+    end
+end
+
+local function scan(addrs, now)
+    for i = #Bodies, 1, -1 do Bodies[i] = nil end
+    local live = {}
+    for i = 1, #addrs do
+        local a = addrs[i]
+        local x = rd("float", a + OFF.x)
+        if x ~= 0 and rd("float", a + OFF.color) > 0.9 then
+            local h, r = rd("float", a + OFF.height), rd("float", a + OFF.radius)
+            local z = rd("float", a + OFF.z)
+            if abs(h - r) < 0.02 then
+                live[#live + 1] = i
+                local d = Discs[i]
+                if d then
+                    local jx, jz = x - d.x, z - d.z
+                    if now - d.t > 0.15 or jx * jx + jz * jz > 16 then d = nil end
+                end
+                if not d then
+                    d = { x0 = x, z0 = z, t0 = now, done = false, err = rollErr() }
+                    Discs[i] = d
+                end
+                d.x, d.z, d.t = x, z, now
+            elseif h > 0.6 and r > 0.15 then
+                Bodies[#Bodies + 1] = { idx = i, x = x, z = z, h = h, ax = rd("float", a + OFF.axisX), az = rd("float", a + OFF.axisZ), alpha = rd("float", a + OFF.alpha) }
+            end
+        end
+    end
+    for k = 1, #live do
+        local d = Discs[live[k]]
+        local span = now - d.t0
+        if not d.done and span > 0.03 then
+            local mx, mz = d.x - d.x0, d.z - d.z0
+            local moved = sqrt(mx * mx + mz * mz)
+            local speed = moved / span
+            if moved > 1 and speed > 8 and speed < 600 then
+                local vx, vz = mx / span, mz / span
+                State.speed = State.speed == 0 and speed or (State.speed + (speed - State.speed) * 0.05)
+                local lane = pickLane(d.x, d.z, vx, vz, speed)
+                if lane then
+                    local left = ((lane.x - d.x) * vx + (lane.z - d.z) * vz) / (speed * speed)
+                    if left <= 0.002 - d.err then
+                        d.done = true
+                        if left + d.err >= -0.09 then press(lane, now, nil) end
+                    end
+                end
+            end
+        end
+    end
+    local lanes = State.lanes
+    for i = 1, #lanes do
+        local lane = lanes[i]
+        if lane.until_ and now >= lane.until_ then
+            lane.until_ = nil
+            if not lane.holding then release(lane) end
+        end
+        local job = lane.pending
+        if job and now >= job.at then
+            lane.pending = nil
+            if job.idx then
+                startHold(lane, now, job.idx)
+            elseif not lane.holding then
+                down(lane, now, 0.03)
+            end
+        end
+    end
+    scanBodies(now)
+    return #live
+end
+
+local function prune(now)
+    for i, d in pairs(Discs) do
+        if now - d.t > 1 then Discs[i] = nil end
+    end
+    for i, st in pairs(Holds) do
+        if now - st.t > 1 then Holds[i] = nil end
+    end
+end
+
+task.spawn(function()
+    local addrs, poolAddr, uiSeen = nil, nil, false
+    local nextFind, nextUi, lastPoll, onTrack = 0, 0, 0, 0
+    while State.alive do
+        if Library.Unloaded or not Library.Running then
+            API.stop()
+            break
+        end
+        local now = clock()
+        if now - lastPoll >= 0.004 then
+            lastPoll = now
+            if now >= nextFind then
+                nextFind = now + 1
+                local good, pool, ui = pcall(findScene)
+                if not good then
+                    State.err = "find: " .. tostring(pool)
+                    pool, ui = nil, nil
+                end
+                uiSeen = ui ~= nil
+                local addr = pool and pool.Address or nil
+                if addr ~= poolAddr then
+                    poolAddr = addr
+                    releaseAll()
+                    addrs = nil
+                    Discs = {}
+                    Holds = {}
+                    State.speed = 0
+                    if pool then
+                        local goodPool, list = pcall(readPool, pool)
+                        if goodPool and #list > 0 then addrs = list end
+                    end
+                end
+                if ui then
+                    local goodLanes, lanes = pcall(readLanes, ui)
+                    if not goodLanes then
+                        State.err = "lanes: " .. tostring(lanes)
+                    elseif #lanes == 0 then
+                        State.err = "no key text on the lane labels"
+                    else
+                        local same = #lanes == #State.lanes
+                        for i = 1, same and #lanes or 0 do
+                            local a, b = lanes[i], State.lanes[i]
+                            if abs(a.x - b.x) > 0.05 or abs(a.z - b.z) > 0.05 or a.vk ~= b.vk then same = false end
+                        end
+                        if not same then
+                            releaseAll()
+                            State.lanes = lanes
+                        end
+                    end
+                end
+            end
+            if addrs and #State.lanes > 0 then
+                local good, result = pcall(scan, addrs, now)
+                if good then
+                    onTrack = result
+                else
+                    State.err = tostring(result)
+                    releaseAll()
+                    poolAddr, addrs = nil, nil
+                    nextFind = now + 0.3
+                end
+            elseif next(State.held) then
+                releaseAll()
+            end
+            if now >= nextUi then
+                nextUi = now + 0.25
+                prune(now)
+                State.mix = Mix.State == true
+                pcall(function()
+                    local text = "Waiting for a song"
+                    if Enabled.State ~= true then
+                        text = "Off"
+                    elseif addrs and #State.lanes > 0 then
+                        text = "Playing: " .. tostring(#State.lanes) .. " lanes"
+                    elseif addrs and uiSeen then
+                        text = "Key labels unreadable: " .. tostring(State.err)
+                    end
+                    Status:SetText(text)
+                end)
+            end
+        end
+        task.wait()
+    end
+end)
