@@ -1,0 +1,1089 @@
+local ok, Library = pcall(function()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/Interception-m/Matcha-UI-Shit/refs/heads/main/gamesense_lib.lua"))()
+    return _G.Library
+end)
+if not ok or type(Library) ~= "table" then
+    warn("gamesense_lib.lua failed to load: " .. tostring(Library))
+    return
+end
+
+local function Box(Tab, Name, Column, ColumnSpan, Row, RowSpan)
+    return Tab:Section({ Name = Name, Grid = { Column, ColumnSpan, Row, RowSpan } })
+end
+
+Library.ConfigFolder = "gamesense/Bite By Night"
+pcall(function()
+    if not isfolder(Library.ConfigFolder) then makefolder(Library.ConfigFolder) end
+end)
+
+Library.UI.Name = "gamesneeze"
+Library.UI.NameSplit = 4
+Library.UI.WatermarkClock = false
+local Window = Library:Window({ CloseBind = Enum.KeyCode.Insert })
+local Visuals = Window:CreateTab({ Icon = "visuals", Name = "VISUALS" })
+local Misc = Window:CreateTab({ Icon = "misc", Name = "SETTINGS" })
+local Shared = {}
+
+Window:SetTab(1)
+
+local ALWAYS = "Always on"
+local Cfg = {}
+
+do
+    local Players = Box(Visuals, "Player ESP", 0, 12, 0, 12)
+    local Section = Box(Visuals, "Objective ESP", 0, 12, 12, 12)
+    local Killer = Box(Visuals, "Killer ESP", 12, 12, 0, 24)
+
+    local function Check(Name, Flag, Field, Default)
+        Cfg[Field] = false
+        local Toggle = Section:Toggle({ Name = Name, Flag = Flag, Callback = function(State)
+            Cfg[Field] = State == true
+        end })
+        if Default then
+            Cfg[Field .. "_color"] = Default
+            Toggle:ColorPicker({ Flag = Flag .. "_color", Default = Default, Callback = function(Picked)
+                if Picked then Cfg[Field .. "_color"] = Picked end
+            end })
+        end
+        return Toggle
+    end
+
+    local function Pick(Where, Name, Flag, Field, Default)
+        Cfg[Field] = false
+        local Toggle = Where:Toggle({ Name = Name, Flag = Flag, Callback = function(State)
+            Cfg[Field] = State == true
+        end })
+        if Default then
+            Cfg[Field .. "_color"] = Default
+            Cfg[Field .. "_alpha"] = 1
+            Toggle:ColorPicker({ Flag = Flag .. "_color", Default = Default, Alpha = 0, ShowAlpha = true, Callback = function(Picked, Transparency)
+                if Picked then Cfg[Field .. "_color"] = Picked end
+                Cfg[Field .. "_alpha"] = 1 - (tonumber(Transparency) or 0)
+            end })
+        end
+        return Toggle
+    end
+
+    local function Style(Where, Flag, Field)
+        Cfg[Field] = false
+        return Where:Dropdown({
+            Name = "", Flag = Flag, Content = { "Full", "Corners" }, Default = "Full",
+            Callback = function(Value)
+                Cfg[Field] = Value == "Corners"
+            end,
+        })
+    end
+
+    Shared.Key = Players:Label({ Message = "Activation type" }):Keybind({ Flag = "esp_activation", Mode = ALWAYS, Default = "LeftShift" })
+    Pick(Players, "Class name", "esp_player_class", "pkind", Color3.fromRGB(150, 200, 255))
+    Pick(Players, "Name", "esp_player_name", "pname", Color3.fromRGB(255, 255, 255))
+    Pick(Players, "Stamina bar", "esp_player_stamina", "pstamina", Color3.fromRGB(255, 210, 60))
+    Pick(Players, "Battery", "esp_player_battery", "pextra", Color3.fromRGB(120, 255, 140))
+    Pick(Players, "Distance", "esp_player_distance", "pdist")
+
+    Check("Generators", "esp_generators", "gens", Color3.fromRGB(255, 200, 80))
+    Check("Fuse boxes", "esp_fuse_boxes", "fuses", Color3.fromRGB(110, 190, 255))
+    Check("Batteries", "esp_batteries", "batteries", Color3.fromRGB(120, 255, 140))
+    Check("Distance", "esp_objective_distance", "distance")
+
+    Pick(Killer, "Bounding box", "esp_killer_box", "kbox", Color3.fromRGB(255, 70, 70)):Tie(Style(Killer, "esp_killer_box_style", "kbox_corners"))
+    Pick(Killer, "Killer name", "esp_killer_kind", "kkind", Color3.fromRGB(255, 70, 70))
+    Pick(Killer, "Name", "esp_killer_name", "kname", Color3.fromRGB(255, 255, 255))
+    Pick(Killer, "Stamina bar", "esp_killer_stamina", "kstamina", Color3.fromRGB(255, 210, 60))
+    Pick(Killer, "Distance", "esp_killer_distance", "kdist")
+    Pick(Killer, "Skeleton", "esp_killer_skeleton", "skeleton", Color3.fromRGB(255, 70, 70))
+    Cfg.traps = false
+    Cfg.traps_color = Color3.fromRGB(255, 120, 40)
+    Killer:Toggle({ Name = "Bear traps", Flag = "esp_bear_traps", Callback = function(State)
+        Cfg.traps = State == true
+    end }):ColorPicker({ Flag = "esp_bear_traps_color", Default = Cfg.traps_color, Callback = function(Picked)
+        if Picked then Cfg.traps_color = Picked end
+    end })
+    Cfg.wires = false
+    Cfg.wires_color = Color3.fromRGB(255, 120, 40)
+    Killer:Toggle({ Name = "WireEyes", Flag = "esp_wire_eyes", Callback = function(State)
+        Cfg.wires = State == true
+    end }):ColorPicker({ Flag = "esp_wire_eyes_color", Default = Cfg.wires_color, Callback = function(Picked)
+        if Picked then Cfg.wires_color = Picked end
+    end })
+end
+
+do
+    local Settings = Box(Misc, "Settings", 12, 12, 0, 24)
+
+    Settings:Label({ Message = "Menu key" }):Keybind({
+        Flag = "settings_menu_key", Default = 0x2D, UseMode = false,
+        Callback = function(Value) Library.UI.CloseBind = Value end,
+    })
+    Settings:Label({ Message = "Menu color" }):ColorPicker({
+        Flag = "settings_menu_color", Default = Library.Theme.Default.Accent,
+        Callback = function(Color) Library:UpdateColor("Accent", Color) end,
+    })
+    Settings:Toggle({ Name = "Watermark", Flag = "settings_watermark", Default = true, Callback = function(State)
+        Library:ToggleWatermark(State)
+    end })
+end
+
+do
+    local Presets = Box(Misc, "Presets", 0, 12, 0, 24)
+    Presets:ConfigPanel({ Flag = "config" })
+end
+
+Library:Init()
+
+do
+    local clock, floor = os.clock, math.floor
+    local W2S, V2 = WorldToScreen, Vector2.new
+    local LP = game:GetService("Players").LocalPlayer
+    local FONT = (Drawing.Fonts and Drawing.Fonts.UI) or 0
+    local WHITE = Color3.new(1, 1, 1)
+    local METRES = 0.28
+
+    local E = { items = {}, beat = clock(), scan = -10, state = -10, cam = -10 }
+
+    local rd, up, sub, match = memory_read, string.unpack, string.sub, string.match
+    local LO, HI, TWO32 = 0x10000, 0x7FFFFFFFFFFF, 4294967296
+    local T = { ok = false, tried = -10 }
+
+    local function ptr(a)
+        local v = rd("uintptr", a)
+        if v and v > LO and v < HI then return v end
+        return nil
+    end
+
+    local function sstr(a)
+        local b = rd("buffer", a, 32)
+        if type(b) ~= "string" or #b < 32 then return nil end
+        local size, sh, cap, ch = up("<I4I4I4I4", b, 17)
+        if sh ~= 0 or ch ~= 0 or size > 4096 or cap < size then return nil end
+        if size == 0 then return "" end
+        if cap < 16 then return sub(b, 1, size) end
+        local lo, hi = up("<I4I4", b, 1)
+        local at = lo + hi * TWO32
+        if at <= LO or at >= HI then return nil end
+        local d = rd("buffer", at, size)
+        if type(d) ~= "string" or #d < size then return nil end
+        return d
+    end
+
+    local function walk(addr)
+        local h = { map = {}, ok = false }
+        local cm = addr and ptr(addr + 0x38)
+        if not cm then return h end
+        local first, last = ptr(cm), ptr(cm + 8)
+        if not first or not last or last <= first then return h end
+        local count = floor((last - first) / 16)
+        if count > 16 then count = 16 end
+        for i = 0, count - 1 do
+            local payload = ptr(first + i * 16)
+            local hb = payload and rd("buffer", payload, 32)
+            if type(hb) == "string" and #hb >= 32 then
+                local n = up("<I4", hb, 9)
+                local lo, hi = up("<I4I4", hb, 25)
+                local recs = lo + hi * TWO32
+                if n >= 1 and n < 1024 and recs > LO and recs < HI then
+                    local key = ptr(recs)
+                    local name = key and sstr(key)
+                    if name and match(name, "^[%a_][%w_]*$") then
+                        local rb = rd("buffer", recs, n * 0x58)
+                        if type(rb) == "string" and #rb >= n * 0x58 then
+                            local map = h.map
+                            for k = 0, n - 1 do
+                                local o = k * 0x58
+                                local klo, khi, tlo, thi = up("<I4I4I4I4", rb, o + 1)
+                                local kp = klo + khi * TWO32
+                                if kp > LO and kp < HI then
+                                    local nm = sstr(kp)
+                                    if nm then map[nm] = { rec = recs + o, key = kp, ty = tlo + thi * TWO32 } end
+                                end
+                            end
+                            h.ok = true
+                            return h
+                        end
+                    end
+                end
+            end
+        end
+        return h
+    end
+
+    local function raw(h, name)
+        local en = h.map[name]
+        if not en then return nil, true end
+        local rec = en.rec
+        if rd("uintptr", rec) ~= en.key then return nil, false end
+        local ty = en.ty
+        if ty == T.num then return rd("double", rec + 0x18), true end
+        if ty == T.str then return sstr(rec + 0x18), true end
+        if ty == T.bool then return rd("byte", rec + 0x18) ~= 0, true end
+        return nil, false
+    end
+
+    local function learn(model)
+        local h = walk(model.Address)
+        if not h.ok then return false end
+        local function pick(names)
+            for _, n in ipairs(names) do
+                local en = h.map[n]
+                if en then return en.ty, n end
+            end
+            return nil
+        end
+        local tn, nn = pick({ "MaxStamina", "Stamina", "WalkSpeed" })
+        local ts, sn = pick({ "Character", "Team", "Skin" })
+        local tb, bn = pick({ "CanRun", "IFrames", "SlowStop" })
+        if not tn or not ts or not tb or tn == ts or tn == tb or ts == tb then return false end
+        T.num, T.str, T.bool = tn, ts, tb
+        local a, b, c = raw(h, nn), raw(h, sn), raw(h, bn)
+        local x, y, z = model:GetAttribute(nn), model:GetAttribute(sn), model:GetAttribute(bn)
+        if type(a) ~= "number" or type(x) ~= "number" or math.abs(a - x) > 0.001 then return false end
+        if b ~= y or c ~= z then return false end
+        return true
+    end
+
+    local function reader(inst)
+        return { inst = inst, addr = inst.Address, at = -10, last = {} }
+    end
+
+    local function attr(r, name, now)
+        if not T.ok then return nil end
+        if not r.h or now - r.at > 1 then
+            r.h = walk(r.addr)
+            r.at = now
+        end
+        if not r.h.ok then return nil end
+        local value, good = raw(r.h, name)
+        if good then
+            r.last[name] = value
+            return value
+        end
+        r.at = -10
+        return r.last[name]
+    end
+
+    local function label(size)
+        local o = Drawing.new("Text")
+        o.Visible = false
+        o.ZIndex = 14
+        o.Size = size
+        o.Center = true
+        o.Outline = true
+        o.Font = FONT
+        o.Color = WHITE
+        return { o = o, vis = false }
+    end
+
+    local function show(d, on)
+        if d.vis ~= on then
+            d.vis = on
+            d.o.Visible = on
+        end
+    end
+
+    local function put(d, value, color, x, y)
+        if d.s ~= value then
+            d.s = value
+            d.o.Text = value
+        end
+        if d.c ~= color then
+            d.c = color
+            d.o.Color = color
+        end
+        if d.x ~= x or d.y ~= y then
+            d.x, d.y = x, y
+            d.o.Position = V2(x, y)
+        end
+        show(d, true)
+    end
+
+    local function drop(it)
+        pcall(function() it.label.o:Remove() end)
+        pcall(function() it.dist.o:Remove() end)
+    end
+
+    local function anchor(model, names)
+        for i = 1, #names do
+            local part = model:FindFirstChild(names[i])
+            local pos = part and part.Position
+            if pos then return pos end
+        end
+        return nil
+    end
+
+    local GEN_PARTS = { "RootPart", "HumanoidRootPart", "DestroyPoint" }
+    local FUSE_PARTS = { "FuseBoxBase", "HumanoidRootPart", "Position" }
+
+    local TRAP_PARTS = { "Core", "Trap", "TrapZone" }
+
+    local function collect(folder, kind, names, stamp, only)
+        if not folder then return end
+        local list = folder:GetChildren()
+        for i = 1, #list do
+            local model = list[i]
+            local id = (not only or model.Name == only) and model.Address
+            if id then
+                local it = E.items[id]
+                if not it then
+                    local pos = names and anchor(model, names) or (not names and model.Position)
+                    if pos then
+                        it = { kind = kind, inst = model, v = Vector3.new(pos.X, pos.Y + (names and 2 or 1), pos.Z), label = label(13), dist = label(13) }
+                        E.items[id] = it
+                    end
+                elseif not names then
+                    local pos = model.Position
+                    if pos then it.v = Vector3.new(pos.X, pos.Y + 1, pos.Z) end
+                end
+                if it then it.stamp = stamp end
+            end
+        end
+    end
+
+    local function scan(stamp)
+        local maps = workspace:FindFirstChild("MAPS")
+        local holder = maps and maps:FindFirstChild("GAME MAP")
+        local map = holder and holder:GetChildren()[1]
+        if map then
+            collect(map:FindFirstChild("Generators"), "gen", GEN_PARTS, stamp)
+            collect(map:FindFirstChild("FuseBoxes"), "fuse", FUSE_PARTS, stamp)
+            if Cfg.batteries then collect(map:FindFirstChild("Batteries"), "battery", nil, stamp) end
+        end
+        if Cfg.traps then collect(workspace:FindFirstChild("SpringtrapAssets"), "trap", TRAP_PARTS, stamp, "Trap") end
+        local ennard = Cfg.wires and workspace:FindFirstChild("EnnardAssets")
+        if ennard then
+            local list = ennard:GetChildren()
+            for i = 1, #list do
+                local model = list[i]
+                local id = string.find(model.Name, "_WireEye_", 1, true) and model.Address
+                if id then
+                    local it = E.items[id]
+                    if not it then
+                        local part = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("RootPart")
+                        local pos = part and part.Position
+                        if pos then
+                            it = { kind = "wire", inst = model, part = part, at = 0, v = Vector3.new(pos.X, pos.Y, pos.Z), label = label(13), dist = label(13) }
+                            E.items[id] = it
+                        end
+                    end
+                    if it then it.stamp = stamp end
+                end
+            end
+        end
+        for id, it in pairs(E.items) do
+            if it.stamp ~= stamp then
+                drop(it)
+                E.items[id] = nil
+            end
+        end
+    end
+
+    local function refresh(now)
+        for _, it in pairs(E.items) do
+            local kind = it.kind
+            if kind == "gen" or kind == "fuse" then
+                local r = it.r
+                if not r then
+                    r = reader(it.inst)
+                    it.r = r
+                end
+                if kind == "gen" then
+                    local step = tonumber(attr(r, "CurrentGen", now)) or 1
+                    local progress = math.clamp((step - 1) * 25, 0, 100)
+                    it.done = attr(r, "Fixed", now) == true or progress >= 100
+                    it.progress = progress
+                else
+                    it.done = attr(r, "Inserted", now) == true
+                end
+            end
+        end
+    end
+
+    local BONES = {
+        "Head", "Neck", "UpperTorso",
+        "UpperArm.R", "LowerArm.R", "Hand.R",
+        "UpperArm.L", "LowerArm.L", "Hand.L",
+        "UpperLeg.R", "Knee.R", "LowerLeg.R", "Foot.R",
+        "UpperLeg.L", "Knee.L", "LowerLeg.L", "Foot.L",
+    }
+    local LINKS = {
+        { 1, 2 }, { 2, 3 },
+        { 2, 4 }, { 4, 5 }, { 5, 6 },
+        { 2, 7 }, { 7, 8 }, { 8, 9 },
+        { 3, 10 }, { 10, 11 }, { 11, 12 }, { 12, 13 },
+        { 3, 14 }, { 14, 15 }, { 15, 16 }, { 16, 17 },
+    }
+    local NAMES = {
+        { "Head" }, { "Neck" }, { "UpperTorso", "Hip", "TorsoControl" },
+        { "UpperArm.R", "Bicep.R" }, { "LowerArm.R", "Forearm.R" }, { "Hand.R", "Palm.R" },
+        { "UpperArm.L", "Bicep.L" }, { "LowerArm.L", "Forearm.L" }, { "Hand.L", "Palm.L" },
+        { "UpperLeg.R", "Thigh.R" }, { "Knee.R", "Shin.R", "SquishyShin1.R.001" }, { "LowerLeg.R", "Shin.R", "SquishyShin1.R.002" }, { "Foot.R", "IkLeg.R" },
+        { "UpperLeg.L", "Thigh.L", "SquishyShin1.L" }, { "Knee.L", "Shin.L", "Retract1.L" }, { "LowerLeg.L", "Shin.L", "Retract2.L" }, { "Foot.L", "IkLeg.L" },
+    }
+    local BONE_ROT, BONE_POS = 0xF8, 0x11C
+    local mr = memory_read
+    local K = { lines = {}, addr = {}, sx = {}, sy = {}, ok = {} }
+    for i = 1, #LINKS do
+        local o = Drawing.new("Line")
+        o.Visible = false
+        o.ZIndex = 10
+        o.Thickness = 1
+        K.lines[i] = { o = o, vis = false }
+    end
+
+    local function gather(inst, out)
+        local list = inst:GetChildren()
+        for i = 1, #list do
+            local n = list[i]
+            if n.ClassName == "Bone" then
+                local name = n.Name
+                if not out[name] then out[name] = n.Address end
+                gather(n, out)
+            end
+        end
+    end
+
+    local R6 = { "Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg" }
+    local R6_LINKS = { { 1, 2 }, { 2, 3 }, { 2, 4 }, { 4, 5 }, { 2, 6 }, { 6, 7 }, { 3, 8 }, { 8, 9 }, { 3, 10 }, { 10, 11 } }
+
+    local function findKiller()
+        local players = workspace:FindFirstChild("PLAYERS")
+        local folder = players and players:FindFirstChild("KILLER")
+        local model = folder and folder:GetChildren()[1]
+        if not model or model == LP.Character then
+            K.model, K.root, K.parts = nil, nil, nil
+            return
+        end
+        K.model = model
+        local root = model:FindFirstChild("RootPart")
+        if root then
+            K.parts = nil
+            if root == K.root then return end
+            K.root = nil
+            local found = {}
+            gather(root, found)
+            local addr = {}
+            for n = 1, #NAMES do
+                local list = NAMES[n]
+                for c = 1, #list do
+                    local a = found[list[c]]
+                    if a then
+                        addr[n] = a
+                        break
+                    end
+                end
+            end
+            local probe = addr[3] or addr[1]
+            if not probe then return end
+            local a, b, c = mr("float", probe + BONE_ROT), mr("float", probe + BONE_ROT + 4), mr("float", probe + BONE_ROT + 8)
+            if not (a and b and c) then return end
+            local len = a * a + b * b + c * c
+            if len ~= len or math.abs(len - 1) > 0.02 then return end
+            K.addr, K.root = addr, root
+            return
+        end
+        K.root = nil
+        local parts = {}
+        for n = 1, #R6 do
+            local part = model:FindFirstChild(R6[n])
+            if not part then
+                K.parts = nil
+                return
+            end
+            parts[n] = part
+        end
+        K.parts = parts
+    end
+
+    local BLACK = Color3.new(0, 0, 0)
+    local function square(z, filled, color)
+        local o = Drawing.new("Square")
+        o.Visible = false
+        o.ZIndex = z
+        o.Filled = filled
+        o.Thickness = 1
+        o.Color = color
+        return { o = o, vis = false, c = color }
+    end
+    local function dress(k)
+        k.sx, k.sy, k.ok = k.sx or {}, k.sy or {}, k.ok or {}
+        k.boxo, k.box, k.boxi = square(11, false, BLACK), square(12, false, WHITE), square(11, false, BLACK)
+        k.cb, k.cf = {}, {}
+        for i = 1, 8 do
+            k.cb[i] = square(11, true, BLACK)
+            k.cf[i] = square(12, true, WHITE)
+        end
+        k.bar, k.fill = square(11, true, BLACK), square(12, true, WHITE)
+        k.kind, k.name, k.extra, k.dist = label(13), label(13), label(13), label(13)
+        k.all = { k.boxo, k.box, k.boxi, k.bar, k.fill, k.kind, k.name, k.extra, k.dist }
+        for i = 1, 8 do
+            k.all[#k.all + 1] = k.cb[i]
+            k.all[#k.all + 1] = k.cf[i]
+        end
+        return k
+    end
+    dress(K)
+
+    local function keys(prefix)
+        local out = {}
+        for _, name in ipairs({ "box", "box_corners", "box_color", "box_alpha", "kind", "kind_color", "kind_alpha", "name", "name_color", "name_alpha", "stamina", "stamina_color", "stamina_alpha", "extra", "extra_color", "extra_alpha", "dist" }) do
+            out[name] = prefix .. name
+        end
+        return out
+    end
+    local KKEYS, PKEYS = keys("k"), keys("p")
+
+    local function tone(d, color, alpha)
+        if color and d.c ~= color then
+            d.c = color
+            d.o.Color = color
+        end
+        if alpha and d.a ~= alpha then
+            d.a = alpha
+            d.o.Transparency = alpha
+        end
+    end
+
+    local function rect(d, x, y, w, h)
+        if d.x ~= x or d.y ~= y then
+            d.x, d.y = x, y
+            d.o.Position = V2(x, y)
+        end
+        if d.w ~= w or d.h ~= h then
+            d.w, d.h = w, h
+            d.o.Size = V2(w, h)
+        end
+        show(d, true)
+    end
+
+    local function killerWanted()
+        return Cfg.skeleton or Cfg.kbox or Cfg.kname or Cfg.kkind or Cfg.kdist or Cfg.kstamina or false
+    end
+
+    local function ends(part, out, top, bottom, half)
+        local cf = part.CFrame
+        local pos, up = cf and cf.Position, cf and cf.UpVector
+        if not (pos and up) then return false end
+        out[top] = Vector3.new(pos.X + up.X * half, pos.Y + up.Y * half, pos.Z + up.Z * half)
+        out[bottom] = Vector3.new(pos.X - up.X * half, pos.Y - up.Y * half, pos.Z - up.Z * half)
+        return true
+    end
+
+    local function hideLinks()
+        if not K.linked then return end
+        K.linked = false
+        for n = 1, #K.lines do show(K.lines[n], false) end
+    end
+
+    local function drawLinks(links)
+        local sx, sy, good = K.sx, K.sy, K.ok
+        K.linked = true
+        local color, alpha = Cfg.skeleton_color, Cfg.skeleton_alpha or 1
+        for n = 1, #K.lines do
+            local link, d = links[n], K.lines[n]
+            local a, b = link and link[1], link and link[2]
+            if link and good[a] and good[b] then
+                d.o.From = V2(sx[a], sy[a])
+                d.o.To = V2(sx[b], sy[b])
+                tone(d, color, alpha)
+                show(d, true)
+            else
+                show(d, false)
+            end
+        end
+    end
+
+    local function poseR6(parts, k)
+        local pts = k.pts
+        if not pts then
+            pts = {}
+            k.pts = pts
+        end
+        local head = parts[1].Position
+        if not head then return false end
+        pts[1] = head
+        if not ends(parts[2], pts, 2, 3, 1) then return false end
+        if not ends(parts[3], pts, 4, 5, 1) then return false end
+        if not ends(parts[4], pts, 6, 7, 1) then return false end
+        if not ends(parts[5], pts, 8, 9, 1) then return false end
+        if not ends(parts[6], pts, 10, 11, 1) then return false end
+        local mid = pts[2]
+        k.wx, k.wy, k.wz = mid.X, mid.Y, mid.Z
+        return true
+    end
+
+    local function projectPts(k, count)
+        local pts, sx, sy, good = k.pts, k.sx, k.sy, k.ok
+        for n = 1, 17 do
+            good[n] = false
+            local v = n <= count and pts[n]
+            if v then
+                local sv, visible = W2S(v)
+                if sv and visible then sx[n], sy[n], good[n] = sv.X, sv.Y, true end
+            end
+        end
+    end
+
+    local function poseBones(root, k)
+        local cf = root.CFrame
+        local pos = cf and cf.Position
+        local rv, uv, lv = cf and cf.RightVector, cf and cf.UpVector, cf and cf.LookVector
+        if not (pos and rv and uv and lv) then return false end
+        local px, py, pz = pos.X, pos.Y, pos.Z
+        local rx, ry, rz, ux, uy, uz, lx, ly, lz = rv.X, rv.Y, rv.Z, uv.X, uv.Y, uv.Z, lv.X, lv.Y, lv.Z
+        local pts = k.pts
+        if not pts then
+            pts = {}
+            k.pts = pts
+        end
+        local addr = k.addr
+        for i = 1, #BONES do
+            local a = addr[i]
+            pts[i] = nil
+            local b = a and mr("buffer", a + BONE_POS, 12)
+            if type(b) == "string" and #b >= 12 then
+                local x, y, z = up("<fff", b)
+                if x == x and math.abs(x) < 40 and math.abs(y) < 40 and math.abs(z) < 40 then
+                    pts[i] = Vector3.new(px + rx * x + ux * y - lx * z, py + ry * x + uy * y - ly * z, pz + rz * x + uz * y - lz * z)
+                end
+            end
+        end
+        k.wx, k.wy, k.wz = px, py, pz
+        return true
+    end
+
+    local CORNERS = { { -1.2, 2.6, -0.5 }, { 1.2, 2.6, -0.5 }, { -1.2, 2.6, 0.5 }, { 1.2, 2.6, 0.5 }, { -1.2, -3, -0.5 }, { 1.2, -3, -0.5 }, { -1.2, -3, 0.5 }, { 1.2, -3, 0.5 } }
+    local function poseBody(root, k)
+        local cf = root.CFrame
+        local pos = cf and cf.Position
+        local rv, uv, lv = cf and cf.RightVector, cf and cf.UpVector, cf and cf.LookVector
+        if not (pos and rv and uv and lv) then return false end
+        local px, py, pz = pos.X, pos.Y, pos.Z
+        local rx, ry, rz, ux, uy, uz, lx, ly, lz = rv.X, rv.Y, rv.Z, uv.X, uv.Y, uv.Z, lv.X, lv.Y, lv.Z
+        local pts = k.pts
+        if not pts then
+            pts = {}
+            k.pts = pts
+        end
+        for i = 1, 8 do
+            local c = CORNERS[i]
+            local x, y, z = c[1], c[2], c[3]
+            pts[i] = Vector3.new(px + rx * x + ux * y - lx * z, py + ry * x + uy * y - ly * z, pz + rz * x + uz * y - lz * z)
+        end
+        k.wx, k.wy, k.wz = px, py, pz
+        return true
+    end
+
+    local function hideFrame(k)
+        if not k.framed then return end
+        k.framed = false
+        for n = 1, #k.all do show(k.all[n], false) end
+    end
+
+    local function hideKiller()
+        if not K.shown then return end
+        K.shown = false
+        hideLinks()
+        hideFrame(K)
+    end
+
+    local function eye(now)
+        if now - E.cam < 1 / 30 then return end
+        E.cam = now
+        local body = LP.Character
+        local root = body and body:FindFirstChild("HumanoidRootPart")
+        local cp = root and root.Position
+        if not cp then
+            local cam = workspace.CurrentCamera
+            cp = cam and cam.CFrame.Position
+        end
+        if cp then E.cx, E.cy, E.cz = cp.X, cp.Y, cp.Z end
+    end
+
+    local Q = {}
+    local function drawFrame(k, key, now, bones)
+        local sx, sy, good = k.sx, k.sy, k.ok
+        local count, minx, maxx, miny, maxy = 0, nil, nil, nil, nil
+        for n = 1, 17 do
+            if good[n] then
+                local x, y = sx[n], sy[n]
+                count = count + 1
+                if not minx or x < minx then minx = x end
+                if not maxx or x > maxx then maxx = x end
+                if not miny or y < miny then miny = y end
+                if not maxy or y > maxy then maxy = y end
+            end
+        end
+        if count < 4 then
+            hideFrame(k)
+            return
+        end
+        miny = miny - (maxy - miny) * bones
+        local tall = maxy - miny
+        local pad = tall * 0.08
+        local wide = maxx - minx + pad * 2
+        if wide < tall * 0.4 then wide = tall * 0.4 end
+        local cx = (minx + maxx) * 0.5
+        local bx, by = floor(cx - wide * 0.5 + 0.5), floor(miny + 0.5)
+        local bw, bh = floor(wide + 0.5), floor(tall + pad * 0.5 + 0.5)
+        if bw < 2 then bw = 2 end
+        if bh < 2 then bh = 2 end
+        local mid = bx + floor(bw / 2)
+        k.framed = true
+        local boxed = Cfg[key.box]
+        local corners = boxed and Cfg[key.box_corners]
+        if corners then
+            local a, c = Cfg[key.box_alpha], Cfg[key.box_color]
+            local lw, lh = floor(bw / 4), floor(bh / 4)
+            if lw < 3 then lw = 3 end
+            if lh < 3 then lh = 3 end
+            local rx, ry = bx + bw - 1, by + bh - 1
+            local q = Q
+            q[1], q[2], q[3], q[4] = bx, by, lw, 1
+            q[5], q[6], q[7], q[8] = bx, by, 1, lh
+            q[9], q[10], q[11], q[12] = rx - lw + 1, by, lw, 1
+            q[13], q[14], q[15], q[16] = rx, by, 1, lh
+            q[17], q[18], q[19], q[20] = bx, ry, lw, 1
+            q[21], q[22], q[23], q[24] = bx, ry - lh + 1, 1, lh
+            q[25], q[26], q[27], q[28] = rx - lw + 1, ry, lw, 1
+            q[29], q[30], q[31], q[32] = rx, ry - lh + 1, 1, lh
+            for n = 1, 8 do
+                local o = (n - 1) * 4
+                local e = k.cb[n]
+                tone(e, nil, a)
+                rect(e, q[o + 1] - 1, q[o + 2] - 1, q[o + 3] + 2, q[o + 4] + 2)
+                e = k.cf[n]
+                tone(e, c, a)
+                rect(e, q[o + 1], q[o + 2], q[o + 3], q[o + 4])
+            end
+        else
+            for n = 1, 8 do
+                show(k.cb[n], false)
+                show(k.cf[n], false)
+            end
+        end
+        if boxed and not corners then
+            local a = Cfg[key.box_alpha]
+            tone(k.box, Cfg[key.box_color], a)
+            rect(k.box, bx, by, bw, bh)
+            tone(k.boxo, nil, a)
+            rect(k.boxo, bx - 1, by - 1, bw + 2, bh + 2)
+            tone(k.boxi, nil, a)
+            rect(k.boxi, bx + 1, by + 1, bw - 2, bh - 2)
+        else
+            show(k.box, false)
+            show(k.boxo, false)
+            show(k.boxi, false)
+        end
+        local ya = by - 12
+        if Cfg[key.name] and k.title then
+            put(k.name, k.title, Cfg[key.name_color] or WHITE, mid, ya)
+            tone(k.name, nil, Cfg[key.name_alpha])
+            ya = ya - 12
+        else
+            show(k.name, false)
+        end
+        if Cfg[key.kind] and k.kindText then
+            put(k.kind, k.kindText, Cfg[key.kind_color] or WHITE, mid, ya)
+            tone(k.kind, nil, Cfg[key.kind_alpha])
+        else
+            show(k.kind, false)
+        end
+        local yb = by + bh + 8
+        local ratio = k.stamina
+        if Cfg[key.stamina] and ratio then
+            local a = Cfg[key.stamina_alpha]
+            local inner = floor(bw * ratio + 0.5)
+            tone(k.bar, nil, a)
+            rect(k.bar, bx - 1, by + bh + 2, bw + 2, 4)
+            if inner > 0 then
+                tone(k.fill, Cfg[key.stamina_color], a)
+                rect(k.fill, bx, by + bh + 3, inner, 2)
+            else
+                show(k.fill, false)
+            end
+            yb = yb + 6
+        else
+            show(k.bar, false)
+            show(k.fill, false)
+        end
+        if Cfg[key.extra] and k.extraText then
+            put(k.extra, k.extraText, Cfg[key.extra_color] or WHITE, mid, yb)
+            tone(k.extra, nil, Cfg[key.extra_alpha])
+            yb = yb + 12
+        else
+            show(k.extra, false)
+        end
+        if Cfg[key.dist] then
+            eye(now)
+            if E.cx and k.wx then
+                local dx, dy, dz = k.wx - E.cx, k.wy - E.cy, k.wz - E.cz
+                local metres = floor(math.sqrt(dx * dx + dy * dy + dz * dz) * METRES + 0.5)
+                put(k.dist, tostring(metres) .. "m", WHITE, mid, yb)
+            else
+                show(k.dist, false)
+            end
+        else
+            show(k.dist, false)
+        end
+    end
+
+    local function drawKiller(now)
+        local root, parts = K.root, K.parts
+        if not (killerWanted() and (root or parts)) then
+            hideKiller()
+            return
+        end
+        if now - (K.at or 0) >= (root and 1 / 120 or 1 / 60) then
+            K.at = now
+            local good, posed
+            if root then
+                good, posed = pcall(poseBones, root, K)
+            else
+                good, posed = pcall(poseR6, parts, K)
+            end
+            K.posed = good and posed == true
+        end
+        if not K.posed then
+            hideKiller()
+            return
+        end
+        projectPts(K, root and 17 or 11)
+        K.shown = true
+        if Cfg.skeleton then
+            drawLinks(root and LINKS or R6_LINKS)
+        else
+            hideLinks()
+        end
+        if Cfg.kbox or Cfg.kname or Cfg.kkind or Cfg.kdist or Cfg.kstamina then
+            drawFrame(K, KKEYS, now, root and 0.22 or 0.14)
+        else
+            hideFrame(K)
+        end
+    end
+
+    local S = { ents = {}, pool = {}, shown = false }
+
+    local function survivorWanted()
+        return Cfg.pkind or Cfg.pname or Cfg.pstamina or Cfg.pextra or Cfg.pdist or false
+    end
+
+    local function scanSurvivors(stamp)
+        local players = workspace:FindFirstChild("PLAYERS")
+        local folder = players and players:FindFirstChild("ALIVE")
+        local list = folder and folder:GetChildren() or {}
+        local mine = LP.Character
+        for i = 1, #list do
+            local model = list[i]
+            local id = model ~= mine and model.Address
+            if id then
+                local ent = S.ents[id]
+                if not ent then
+                    local root = model:FindFirstChild("HumanoidRootPart")
+                    if root then
+                        ent = { model = model, root = root, r = reader(model), at = 0, k = table.remove(S.pool) or dress({}) }
+                        ent.k.pts, ent.k.title, ent.k.kindText, ent.k.stamina, ent.k.extraText = nil, nil, nil, nil, nil
+                        S.ents[id] = ent
+                    end
+                end
+                if ent then ent.stamp = stamp end
+            end
+        end
+        for id, ent in pairs(S.ents) do
+            if ent.stamp ~= stamp then
+                hideFrame(ent.k)
+                S.pool[#S.pool + 1] = ent.k
+                S.ents[id] = nil
+            end
+        end
+    end
+
+    local function refreshSurvivors(now)
+        for _, ent in pairs(S.ents) do
+            local r, k = ent.r, ent.k
+            if not k.title then k.title = ent.model.Name end
+            local kind = attr(r, "Character", now)
+            if kind ~= ent.kind then
+                ent.kind = kind
+                if type(kind) == "string" and kind ~= "" then
+                    k.kindText = string.gsub(kind, "^Survivor%-", "")
+                else
+                    k.kindText = nil
+                end
+            end
+            local have, most = tonumber(attr(r, "Stamina", now)), tonumber(attr(r, "MaxStamina", now))
+            k.stamina = have and most and most > 0 and math.clamp(have / most, 0, 1) or nil
+            k.extraText = attr(r, "CarryingBattery", now) == true and "Battery" or nil
+        end
+    end
+
+    local function hideSurvivors()
+        if not S.shown then return end
+        S.shown = false
+        for _, ent in pairs(S.ents) do hideFrame(ent.k) end
+    end
+
+    local function drawSurvivors(now)
+        if not survivorWanted() then
+            hideSurvivors()
+            return
+        end
+        S.shown = true
+        for _, ent in pairs(S.ents) do
+            local k = ent.k
+            if now - ent.at >= 1 / 60 then
+                ent.at = now
+                local good, posed = pcall(poseBody, ent.root, k)
+                ent.posed = good and posed == true
+            end
+            if ent.posed then
+                projectPts(k, 8)
+                drawFrame(k, PKEYS, now, 0)
+            else
+                hideFrame(k)
+            end
+        end
+    end
+
+    local function active()
+        local key = Shared.Key
+        if not key then return true end
+        if key.Mode == ALWAYS or not key.Key then return true end
+        return key.State == true
+    end
+
+    local function render(now)
+        local live = active() and now - E.beat < 1
+        if live then
+            drawKiller(now)
+            drawSurvivors(now)
+        else
+            hideKiller()
+            hideSurvivors()
+        end
+        local on = (Cfg.gens or Cfg.fuses or Cfg.batteries or Cfg.traps or Cfg.wires) and live
+        if not on then
+            if E.shown then
+                E.shown = false
+                for _, it in pairs(E.items) do
+                    show(it.label, false)
+                    show(it.dist, false)
+                end
+            end
+            return
+        end
+        E.shown = true
+        if Cfg.distance then eye(now) end
+        for _, it in pairs(E.items) do
+            local gen = it.kind == "gen"
+            local wanted
+            if gen then
+                wanted = Cfg.gens and not it.done
+            elseif it.kind == "battery" then
+                wanted = Cfg.batteries
+            elseif it.kind == "trap" then
+                wanted = Cfg.traps
+            elseif it.kind == "wire" then
+                wanted = Cfg.wires
+                if wanted and now - it.at >= 1 / 60 then
+                    it.at = now
+                    local pos = it.part.Position
+                    if pos then it.v = Vector3.new(pos.X, pos.Y, pos.Z) end
+                end
+            else
+                wanted = Cfg.fuses and not it.done
+            end
+            local sv, visible = nil, false
+            if wanted then sv, visible = W2S(it.v) end
+            if wanted and visible and sv then
+                local x, y = floor(sv.X), floor(sv.Y)
+                local value, color
+                if gen then
+                    value, color = "Generator " .. tostring(it.progress or 0) .. "%", Cfg.gens_color
+                elseif it.kind == "battery" then
+                    value, color = "Battery", Cfg.batteries_color
+                elseif it.kind == "trap" then
+                    value, color = "Trap", Cfg.traps_color
+                elseif it.kind == "wire" then
+                    value, color = "WireEye", Cfg.wires_color
+                else
+                    value, color = "Fuse box", Cfg.fuses_color
+                end
+                put(it.label, value, color or WHITE, x, y)
+                if Cfg.distance and E.cx then
+                    local v = it.v
+                    local dx, dy, dz = v.X - E.cx, v.Y - E.cy, v.Z - E.cz
+                    local metres = floor(math.sqrt(dx * dx + dy * dy + dz * dz) * METRES + 0.5)
+                    put(it.dist, tostring(metres) .. "m", WHITE, x, y + 12)
+                else
+                    show(it.dist, false)
+                end
+            else
+                show(it.label, false)
+                show(it.dist, false)
+            end
+        end
+    end
+
+    game:GetService("RunService").RenderStepped:Connect(function()
+        local now = clock()
+        if now - (E.frame or 0) < 1 / 240 then return end
+        E.frame = now
+        if not (Cfg.gens or Cfg.fuses or Cfg.batteries or Cfg.traps or Cfg.wires or killerWanted() or survivorWanted() or E.shown or K.shown or S.shown) then return end
+        pcall(render, now)
+    end)
+
+    task.spawn(function()
+        local stamp = 0
+        while true do
+            local now = clock()
+            E.beat = now
+            local any = Cfg.gens or Cfg.fuses or Cfg.batteries or Cfg.traps or Cfg.wires
+            if any and now - E.scan >= 1 then
+                E.scan = now
+                stamp = stamp + 1
+                pcall(scan, stamp)
+            end
+            if any and now - E.state >= 0.25 then
+                E.state = now
+                pcall(refresh, now)
+            end
+            local hunt = killerWanted()
+            if hunt and now - (E.killer or -10) >= 1 then
+                E.killer = now
+                pcall(findKiller)
+            end
+            if not T.ok and now - T.tried >= 5 then
+                T.tried = now
+                local sample = LP.Character
+                if sample and sample:GetAttribute("MaxStamina") ~= nil then
+                    local good, learned = pcall(learn, sample)
+                    T.ok = good and learned == true
+                end
+            end
+            if hunt and K.model then
+                pcall(function()
+                    local model = K.model
+                    if K.read == nil or K.read.inst ~= model then
+                        K.read = reader(model)
+                        K.title = model.Name
+                    end
+                    local r = K.read
+                    local kind = attr(r, "Character", now)
+                    K.kindText = type(kind) == "string" and kind ~= "" and kind or nil
+                    local have, most = tonumber(attr(r, "Stamina", now)), tonumber(attr(r, "MaxStamina", now))
+                    K.stamina = have and most and most > 0 and math.clamp(have / most, 0, 1) or nil
+                end)
+            end
+            local crowd = survivorWanted()
+            if crowd and now - (E.crowd or -10) >= 1 then
+                E.crowd = now
+                stamp = stamp + 1
+                pcall(scanSurvivors, stamp)
+            end
+            if crowd and now - (E.crowdState or -10) >= 0.1 then
+                E.crowdState = now
+                pcall(refreshSurvivors, now)
+            end
+            task.wait((any or hunt or crowd) and 0.05 or 0.25)
+        end
+    end)
+end
