@@ -176,11 +176,22 @@ do
         if count > 16 then count = 16 end
         for i = 0, count - 1 do
             local payload = ptr(first + i * 16)
-            local hb = payload and rd("buffer", payload, 32)
-            if type(hb) == "string" and #hb >= 32 then
-                local n = up("<I4", hb, 9)
-                local lo, hi = up("<I4I4", hb, 25)
-                local recs = lo + hi * TWO32
+            local hb = payload and rd("buffer", payload, 48)
+            local tries = {}
+            if type(hb) == "string" and #hb >= 48 then
+                if up("<I4", hb, 1) == 0 then
+                    local lo, hi = up("<I4I4", hb, 9)
+                    tries[1] = { up("<I4", hb, 17), lo + hi * TWO32, 8 }
+                else
+                    local cnt = up("<I4", hb, 9)
+                    for _, at in ipairs({ 41 }) do
+                        local lo, hi = up("<I4I4", hb, at)
+                        tries[#tries + 1] = { cnt, lo + hi * TWO32, at - 1 }
+                    end
+                end
+            end
+            for _, tr in ipairs(tries) do
+                local n, recs = tr[1], tr[2]
                 if n >= 1 and n < 1024 and recs > LO and recs < HI then
                     local key = ptr(recs)
                     local name = key and sstr(key)
