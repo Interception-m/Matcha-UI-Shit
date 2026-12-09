@@ -141,14 +141,14 @@ do
         Control.NoConfig = true
         return Control
     end
-    Local(Settings:Label({ Message = "Menu key" }):Keybind({
+    Settings:Label({ Message = "Menu key" }):Keybind({
         Flag = "settings_menu_key", Default = 0x2D, UseMode = false,
         Callback = function(Value) Library.UI.CloseBind = Value end,
-    }))
-    Local(Settings:Label({ Message = "Menu color" }):ColorPicker({
+    })
+    Settings:Label({ Message = "Menu color" }):ColorPicker({
         Flag = "settings_menu_color", Default = Library.Theme.Default.Accent,
         Callback = function(Color) Library:UpdateColor("Accent", Color) end,
-    }))
+    })
     Settings:Toggle({ Name = "Watermark", Flag = "settings_watermark", Default = true, Callback = function(State)
         Library:ToggleWatermark(State)
     end })
@@ -163,72 +163,13 @@ end
 
 do
     local Presets = Box(Misc, "Presets", 0, 12, 0, 24)
-
-    local Store, Baseline = {}, nil
-    local List, Name
-    local function Typed()
-        local Text = Name:Get()
-        if type(Text) ~= "string" or Text == "" or #Text >= 64 then return nil end
-        return Text
-    end
-    local function Mark(Active)
-        List:SetMarked(nil)
-        if Active then List:SetMarked(Active, true) end
-    end
-    local function Read(Preset)
-        if Store[Preset] then return Store[Preset] end
-        local Path = Library:ConfigPath(Preset)
-        local Found, Data = pcall(function()
-            if isfile(Path) then return readfile(Path) end
-            return nil
-        end)
-        if Found and type(Data) == "string" and Data ~= "" then return Data end
-        return nil
-    end
-
-    List = Presets:List({
-        Flag = "config_presets", Size = 126, Bound = false,
-        Callback = function(Selected)
-            if Name and type(Selected) == "string" and #Selected <= 63 then Name:Set(Selected) end
-        end,
-    })
-    List.NoConfig = true
-    Name = Presets:TextBox({ Flag = "config_name" })
-    Name.NoConfig = true
-    Presets:Button({ Name = "Load", Callback = function()
-        local Preset = Typed()
-        local Data = Preset and Read(Preset)
-        if not Data then return end
-        if Library:LoadConfig(Data) then Mark(Preset) end
-    end })
-    Presets:Button({ Name = "Save", Callback = function()
-        local Preset = Typed()
-        if not Preset then return end
-        local Data = Library:GetConfig(true)
-        Store[Preset] = Data
-        pcall(writefile, Library:ConfigPath(Preset), Data)
-        if not List:Find(Preset) then List:AddValue(Preset) end
-        List:Select(Preset)
-        Mark(Preset)
-    end })
-    Presets:Button({ Name = "Delete", Callback = function()
-        local Preset = Name:Get()
-        if type(Preset) ~= "string" or Preset == "" then return end
-        Store[Preset] = nil
-        pcall(delfile, Library:ConfigPath(Preset))
-        List:RemoveValue(Preset)
-    end })
-    Presets:Button({ Name = "Reset", Callback = function()
-        if Baseline then Library:LoadConfig(Baseline) end
-        Mark(nil)
-    end })
-    for _, Preset in ipairs(Library:ListConfigs()) do List:AddValue(Preset) end
-    function Shared.Baseline()
-        Baseline = Library:GetConfig(true)
+    if Presets.ConfigPanel then
+        Presets:ConfigPanel({ Flag = "config" })
+    else
+        Presets:Label({ Message = "Update gamesense_lib for presets" })
     end
 end
 
-Shared.Baseline()
 Library:Init()
 
 do
@@ -291,18 +232,17 @@ do
     end
 
     local function each(tbl, fn, ctx)
-        local head = mr("buffer", tbl + 4, 4)
-        if type(head) ~= "string" or #head < 4 then return false end
-        local b1, b2, b3, b4 = string.byte(head, 1, 4)
+        local head = mr("buffer", tbl + 2, 6)
+        if type(head) ~= "string" or #head < 6 then return false end
+        local bytes = { string.byte(head, 1, 6) }
         local lsz = 0
-        for _, size in ipairs({ b1, b2, b3, b4 }) do
+        for _, size in ipairs(bytes) do
             if size >= 1 and size <= 12 then
                 local mask = (2 ^ size - 1) % 256
                 local hits = 0
-                if b1 == mask then hits = hits + 1 end
-                if b2 == mask then hits = hits + 1 end
-                if b3 == mask then hits = hits + 1 end
-                if b4 == mask then hits = hits + 1 end
+                for k = 1, #bytes do
+                    if bytes[k] == mask then hits = hits + 1 end
+                end
                 if hits >= 1 and (size ~= mask or hits >= 2) then
                     lsz = size
                     break
@@ -310,7 +250,7 @@ do
             end
         end
         if lsz > 9 then return false end
-        local node = mr("uintptr", tbl + 0x18)
+        local node = mr("uintptr", tbl + 0x10)
         if type(node) ~= "number" or node < 65536 then return false end
         local count = 2 ^ lsz
         local buf = mr("buffer", node, count * 32)
@@ -404,7 +344,7 @@ do
         local tbl = E.snaps
         if not tbl then return nil end
         local cap = mr("int", tbl + 8)
-        local arr = mr("uintptr", tbl + 0x20)
+        local arr = mr("uintptr", tbl + 0x18)
         if type(cap) ~= "number" or cap < 1 or cap > 1024 or type(arr) ~= "number" or arr < 65536 then return nil end
         local buf = mr("buffer", arr, cap * 16)
         if type(buf) ~= "string" or #buf < cap * 16 then return nil end
@@ -438,7 +378,7 @@ do
     end
 
     local function feed()
-        local ok, text = pcall(function() return httpget("https://offsets.imtheo.lol/Offsets.hpp") end)
+        local ok, text = pcall(function() return httpget("https://getvexor.fyi/offsets.hpp") end)
         if not ok or type(text) ~= "string" or #text < 1000 then return false, "the offset feed could not be fetched" end
         local missing
         local function grab(ns, field)
