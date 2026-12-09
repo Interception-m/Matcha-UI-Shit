@@ -541,11 +541,23 @@ local function EspCore(E)
         if count > 16 then count = 16 end
         for i = 0, count - 1 do
             local payload = ptr(first + i * 16)
-            local hb = payload and mr("buffer", payload, 32)
-            if type(hb) == "string" and #hb >= 32 then
-                local n = up("<I4", hb, 9)
-                local lo, hi = up("<I4I4", hb, 25)
-                local recs = lo + hi * TWO32
+            local hb = payload and mr("buffer", payload, 48)
+            local tries = {}
+            if type(hb) == "string" and #hb >= 48 then
+                local w0 = up("<I4", hb, 1)
+                if w0 == 0 then
+                    local lo, hi = up("<I4I4", hb, 9)
+                    tries[1] = { up("<I4", hb, 17), lo + hi * TWO32, 8 }
+                else
+                    local n = up("<I4", hb, 9)
+                    for _, at in ipairs({ 41, 25 }) do
+                        local lo, hi = up("<I4I4", hb, at)
+                        tries[#tries + 1] = { n, lo + hi * TWO32, at - 1 }
+                    end
+                end
+            end
+            for _, tr in ipairs(tries) do
+                local n, recs = tr[1], tr[2]
                 if n >= 1 and n < 1024 and recs > LO and recs < HI then
                     local key = ptr(recs)
                     local name = key and str(key)
@@ -562,7 +574,7 @@ local function EspCore(E)
                                     if nm then map[nm] = { rec = recs + o, key = kp, ty = tlo + thi * TWO32 } end
                                 end
                             end
-                            h.cm, h.first, h.cell, h.payload, h.recs = cm, first, first + i * 16, payload, recs
+                            h.cm, h.first, h.cell, h.payload, h.recs, h.recsAt = cm, first, first + i * 16, payload, recs, tr[3]
                             h.ok = true
                             return h
                         end
@@ -593,7 +605,7 @@ local function EspCore(E)
         if not h or not h.ok or not h.cm then return false end
         if mr("uintptr", h.cm) ~= h.first then return true end
         if mr("uintptr", h.cell) ~= h.payload then return true end
-        return mr("uintptr", h.payload + 24) ~= h.recs
+        return mr("uintptr", h.payload + (h.recsAt or 24)) ~= h.recs
     end
 
     local function attr(inst, name)
@@ -643,7 +655,7 @@ local function EspCore(E)
         while Feed.busy do task.wait(0.05) end
         if Feed.done then return Feed.ok, Feed.why end
         Feed.busy = true
-        local ok, text = pcall(function() return httpget("https://offsets.imtheo.lol/Offsets.hpp") end)
+        local ok, text = pcall(function() return httpget("https://getvexor.fyi/offsets.hpp") end)
         Feed.busy = false
         if not ok or type(text) ~= "string" or #text < 1000 then return false, "the offset feed could not be fetched" end
         local missing
