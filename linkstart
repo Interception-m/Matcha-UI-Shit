@@ -1,0 +1,1335 @@
+local ok, Library = pcall(function()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/Interception-m/Matcha-UI-Shit/refs/heads/main/gamesense_lib.lua"))()
+    return _G.Library
+end)
+if not ok or type(Library) ~= "table" then
+    warn("gamesense_lib.lua failed to load: " .. tostring(Library))
+    return
+end
+
+local function Box(Tab, Name, Column, ColumnSpan, Row, RowSpan)
+    return Tab:Section({ Name = Name, Grid = { Column, ColumnSpan, Row, RowSpan } })
+end
+
+Library.ConfigFolder = "gamesense/SAO Parry"
+pcall(function()
+    if not isfolder(Library.ConfigFolder) then makefolder(Library.ConfigFolder) end
+end)
+
+Library.UI.Name = "gamesneeze"
+Library.UI.NameSplit = 4
+Library.UI.WatermarkClock = false
+local Window = Library:Window({ CloseBind = Enum.KeyCode.Insert })
+local Combat = Window:CreateTab({ Icon = "rage", Name = "COMBAT" })
+local Visuals = Window:CreateTab({ Icon = "visuals", Name = "VISUALS" })
+local Misc = Window:CreateTab({ Icon = "misc", Name = "SETTINGS" })
+local Shared = {}
+
+Window:SetTab(1)
+
+local ALWAYS = "Always on"
+local Cfg = { parry = false, lead = 120, range = 16, key = 0x46 }
+
+do
+    local Parry = Box(Combat, "Auto parry", 0, 24, 0, 24)
+
+    Parry:Toggle({ Name = "Enabled", Flag = "parry_enabled", Callback = function(State)
+        Cfg.parry = State == true
+    end })
+    Shared.Key = Parry:Label({ Message = "Activation type" }):Keybind({ Flag = "parry_key", Mode = ALWAYS, Default = "F6" })
+    Parry:Button({ Name = "Rescan mobs", Callback = function()
+        Shared.wantScan = true
+    end })
+    Shared.Score = Parry:Label({ Message = "Parried 0 / hit 0" })
+    Cfg.clash = false
+    Parry:Toggle({ Name = "Auto clash", Flag = "clash_enabled", Callback = function(State)
+        Cfg.clash = State == true
+    end })
+    Cfg.strike = false
+    Parry:Toggle({ Name = "Auto gather strike", Flag = "strike_enabled", Callback = function(State)
+        Cfg.strike = State == true
+    end })
+end
+
+do
+    local clock = os.clock
+    local marker, bar, foundAt = nil, nil, 0
+    local lastOff, sampleOff, sampleAt, clickAt = nil, nil, 0, 0
+
+    local function find(now)
+        if marker and now - foundAt < 5 then return true end
+        foundAt = now
+        marker, bar = nil, nil
+        local me = game:GetService("Players").LocalPlayer
+        local gui = me and me:FindFirstChild("PlayerGui")
+        local gather = gui and gui:FindFirstChild("Gather")
+        local timing = gather and gather:FindFirstChild("Timing")
+        local b = timing and timing:FindFirstChild("Bar")
+        local m = b and b:FindFirstChild("Marker")
+        if not m then return false end
+        marker, bar = m, b
+        return true
+    end
+
+    local function offset()
+        local mp, ms, bp, bs = marker.AbsolutePosition, marker.AbsoluteSize, bar.AbsolutePosition, bar.AbsoluteSize
+        if not mp or not ms or not bp or not bs or bs.X < 1 then return nil end
+        return ((mp.X + ms.X * 0.5 - bp.X) / bs.X - 0.5) * 1.5
+    end
+
+    task.spawn(function()
+        while not Library.Unloaded do
+            if Cfg.strike then
+                local now = clock()
+                local okf, have = pcall(find, now)
+                if okf and have then
+                    local oko, off = pcall(offset)
+                    if oko and off then
+                        if lastOff and off ~= lastOff then
+                            local d = off - lastOff
+                            if d > 0 and d < 0.1 then
+                                sampleOff, sampleAt = off, now
+                            else
+                                sampleOff = nil
+                            end
+                        end
+                        lastOff = off
+                        if sampleOff and now - sampleAt < 0.05 then
+                            local pred = sampleOff + (now - sampleAt)
+                            if pred >= -0.01 and pred < 0.2 and now - clickAt > 0.06 and (not isrbxactive or isrbxactive()) then
+                                clickAt = now
+                                mouse1press()
+                                task.wait()
+                                mouse1release()
+                            end
+                        end
+                    else
+                        marker = nil
+                    end
+                end
+                task.wait(1 / 240)
+            else
+                lastOff, sampleOff = nil, nil
+                task.wait(0.25)
+            end
+        end
+    end)
+end
+
+do
+    local World = Box(Visuals, "World ESP", 0, 12, 0, 24)
+    local Options = Box(Visuals, "Options", 12, 12, 0, 24)
+
+    Shared.Boxes, Shared.Filter, Shared.Listed = {}, {}, {}
+
+    local function Sync()
+        for field, box in pairs(Shared.Boxes) do
+            local okg, picked = pcall(function() return box:Get() end)
+            if okg and type(picked) == "table" then
+                local set, any = {}, false
+                for _, name in pairs(picked) do set[name] = true any = true end
+                Shared.Filter[field] = any and set or nil
+            end
+        end
+    end
+    Shared.SyncFilters = Sync
+
+    function Shared.Offer(field, name)
+        local seen = Shared.Listed[field]
+        local box = Shared.Boxes[field]
+        if not seen or not box or seen[name] then return end
+        seen[name] = true
+        pcall(function() box:AddValue(name) end)
+    end
+
+    local function Pick(Name, Field, Default, Content)
+        Cfg[Field] = false
+        Cfg[Field .. "_color"] = Default
+        World:Toggle({ Name = Name, Flag = "esp_" .. Field, Callback = function(State)
+            Cfg[Field] = State == true
+        end }):ColorPicker({ Flag = "esp_" .. Field .. "_color", Default = Default, Callback = function(Picked)
+            if Picked then Cfg[Field .. "_color"] = Picked end
+        end })
+        local seen = {}
+        for _, name in ipairs(Content) do seen[name] = true end
+        Shared.Listed[Field] = seen
+        Shared.Boxes[Field] = World:MultiBox({ Name = "", Flag = "esp_" .. Field .. "_filter", Content = Content, Callback = Sync })
+    end
+
+    Pick("Mobs", "mobs", Color3.fromRGB(255, 110, 110), {})
+    Pick("Minibosses and bosses", "elites", Color3.fromRGB(255, 80, 220), {})
+    Pick("Ores", "ores", Color3.fromRGB(120, 220, 255), {
+        "Stone", "Iron Vein", "Coal Vein", "Crystal Vein", "Mist Crystal Vein", "Silver Vein", "Red Iron Vein", "Thunderstone Vein",
+    })
+    Pick("Herbs", "herbs", Color3.fromRGB(120, 255, 140), {
+        "Marigold", "Selfheal", "Wild Rose", "Red Toadstool", "Glowcap", "Aloe", "Fireball Lily", "Desert Rose",
+        "Veiled Lady", "Mistbell", "Moonleaf", "Webbloom", "Heartroot",
+    })
+    Pick("Spawn zones", "zones", Color3.fromRGB(170, 170, 170), {})
+
+    Cfg.espRange = 170 / 0.28
+    Options:Slider({
+        Name = "Max distance", Flag = "esp_range_m", Min = 15, Max = 850, Default = 170, Decimal = 1, Ending = "m",
+        Callback = function(Value) Cfg.espRange = (tonumber(Value) or 170) / 0.28 end,
+    })
+    Cfg.espDistance = true
+    Options:Toggle({ Name = "Show distance", Flag = "esp_distance", Default = true, Callback = function(State)
+        Cfg.espDistance = State == true
+    end })
+    Cfg.espHealth = true
+    Options:Toggle({ Name = "Show mob health", Flag = "esp_health", Default = true, Callback = function(State)
+        Cfg.espHealth = State == true
+    end })
+end
+
+do
+    local Settings = Box(Misc, "Settings", 12, 12, 0, 24)
+
+    Settings:Label({ Message = "Menu key" }):Keybind({
+        Flag = "settings_menu_key", Default = 0x2D, UseMode = false,
+        Callback = function(Value) Library.UI.CloseBind = Value end,
+    })
+    Settings:Label({ Message = "Menu color" }):ColorPicker({
+        Flag = "settings_menu_color", Default = Library.Theme.Default.Accent,
+        Callback = function(Color) Library:UpdateColor("Accent", Color) end,
+    })
+    Settings:Toggle({ Name = "Watermark", Flag = "settings_watermark", Default = true, Callback = function(State)
+        Library:ToggleWatermark(State)
+    end })
+end
+
+do
+    local Presets = Box(Misc, "Presets", 0, 12, 0, 24)
+    Presets:ConfigPanel({ Flag = "config" })
+end
+
+Library:Init()
+
+do
+    local mr, up, clock, floor = memory_read, string.unpack, os.clock, math.floor
+    local W2S, V2 = WorldToScreen, Vector2.new
+    local RS = game:GetService("ReplicatedStorage")
+    local lp = game:GetService("Players").LocalPlayer
+    local FONT = (Drawing.Fonts and Drawing.Fonts.UI) or 0
+    local CF_POS = 0xC4
+    local Items, Mobs, Pool = {}, {}, {}
+    local used = 0
+    local mobsOk
+
+    local function label()
+        local o = Drawing.new("Text")
+        o.Visible = false
+        o.Size = 13
+        o.Center = true
+        o.Outline = true
+        o.Font = FONT
+        return { o = o, vis = false }
+    end
+
+    local function put(text, color, x, y)
+        used = used + 1
+        local d = Pool[used]
+        if not d then
+            d = label()
+            Pool[used] = d
+        end
+        if d.s ~= text then d.s = text d.o.Text = text end
+        if d.c ~= color then d.c = color d.o.Color = color end
+        if d.x ~= x or d.y ~= y then d.x, d.y = x, y d.o.Position = V2(x, y) end
+        if not d.vis then d.vis = true d.o.Visible = true end
+    end
+
+    local function finish()
+        for i = used + 1, #Pool do
+            local d = Pool[i]
+            if d.vis then d.vis = false d.o.Visible = false end
+        end
+    end
+
+    local function posOf(inst)
+        local okp, p = pcall(function() return inst.Position end)
+        if okp and p and p.X then return p end
+        for _, name in ipairs({ "HumanoidRootPart", "Head", "Torso" }) do
+            local part = inst:FindFirstChild(name)
+            if part then return part.Position end
+        end
+        for _, c in ipairs(inst:GetChildren()) do
+            local okc, cp = pcall(function() return c.Position end)
+            if okc and cp and cp.X then return cp end
+        end
+        return nil
+    end
+
+    local function spaced(name)
+        return (string.gsub(name, "(%l)(%u)", "%1 %2"))
+    end
+
+    local function folder(list, name, field, text)
+        if not Cfg[field] then return end
+        local f = workspace:FindFirstChild(name)
+        if not f then return end
+        for _, c in ipairs(f:GetChildren()) do
+            local okt, shown, key = pcall(text, c)
+            if okt and shown then
+                local p = posOf(c)
+                if p then list[#list + 1] = { p = p, text = shown, field = field, key = key } end
+            end
+        end
+    end
+
+    local function mobPos(addr)
+        local okb, b = pcall(mr, "buffer", addr + CF_POS, 12)
+        if not okb or type(b) ~= "string" or #b ~= 12 then return nil end
+        local x, y, z = up("<fff", b, 1)
+        if x ~= x or math.abs(x) > 100000 or math.abs(y) > 100000 or math.abs(z) > 100000 then return nil end
+        return x, y, z
+    end
+
+    local function checkMobs(handles)
+        local h = handles[1]
+        if not h then return nil end
+        local okb, b = pcall(mr, "buffer", h.Address + CF_POS - 36, 36)
+        if not okb or type(b) ~= "string" or #b ~= 36 then return false end
+        local r = { up("<fffffffff", b, 1) }
+        local a = r[1] * r[1] + r[2] * r[2] + r[3] * r[3]
+        local c = r[4] * r[4] + r[5] * r[5] + r[6] * r[6]
+        return math.abs(a - 1) < 0.02 and math.abs(c - 1) < 0.02
+    end
+
+    local Static, Near = {}, {}
+
+    local function scanMobs()
+        local list = {}
+        if not (Cfg.mobs or Cfg.elites) then Mobs = list return end
+        local f = RS:FindFirstChild("Mobs")
+        if not f then Mobs = list return end
+        local handles = f:GetChildren()
+        if mobsOk == nil then
+            mobsOk = checkMobs(handles)
+            if mobsOk == false then warn("[esp] mob positions unreadable on this Roblox build, mob ESP is off") end
+        end
+        if not mobsOk then Mobs = list return end
+        local old = {}
+        for _, m in ipairs(Mobs) do old[m.id] = m end
+        local fresh = 0
+        for _, h in ipairs(handles) do
+            local id = h.Name
+            local st = Static[id]
+            if not st and fresh < 12 then
+                fresh = fresh + 1
+                local name = h:GetAttribute("DisplayName") or h:GetAttribute("MobId") or id
+                local level = h:GetAttribute("Level")
+                st = {
+                    elite = h:GetAttribute("Miniboss") == true or h:GetAttribute("Boss") == true,
+                    name = tostring(name),
+                    base = level and (tostring(name) .. " Lv" .. tostring(level)) or tostring(name),
+                    most = h:GetAttribute("MaxHealth"),
+                    addr = h.Address,
+                }
+                Static[id] = st
+            end
+            if st then
+                local m = old[id] or { id = id }
+                m.addr = st.addr
+                m.field = st.elite and "elites" or "mobs"
+                m.key = st.name
+                Shared.Offer(m.field, st.name)
+                if Cfg.espHealth and Near[id] and type(st.most) == "number" then
+                    local hp = h:GetAttribute("Health")
+                    if type(hp) == "number" then m.hp = string.format(" %d/%d", hp, st.most) end
+                elseif not Cfg.espHealth then
+                    m.hp = nil
+                end
+                local text = st.base .. (m.hp or "")
+                if m.text ~= text then m.text = text m.dn = nil end
+                if (st.elite and Cfg.elites) or (not st.elite and Cfg.mobs) then list[#list + 1] = m end
+            end
+        end
+        Mobs = list
+    end
+
+    local function scanWorld()
+        local list = {}
+        Shared.SyncFilters()
+        folder(list, "SpawnZones", "zones", function(c)
+            local mob, levels = c:GetAttribute("Mob"), c:GetAttribute("Levels")
+            local name = (string.gsub(c.Name, "^F%d+ ", ""))
+            local key
+            if type(mob) == "string" then
+                key = spaced(mob)
+                Shared.Offer("zones", key)
+                name = key .. (levels and (" Lv" .. tostring(levels)) or "")
+            end
+            return name, key
+        end)
+        Items = list
+    end
+
+    local NodeCache, Nodes = {}, {}
+    local function nodeField(name)
+        local shown = spaced(name)
+        if Shared.Listed.ores[shown] then return "ores" end
+        if Shared.Listed.herbs[shown] then return "herbs" end
+        if string.find(name, "Vein", 1, true) or string.find(name, "Ore", 1, true) then
+            Shared.Offer("ores", shown)
+            return "ores"
+        end
+        return "trees"
+    end
+
+    local LO, HI, TWO32 = 0x10000, 0x7FFFFFFFFFFF, 4294967296
+
+    local function rd(kind, a, n)
+        local okr, v = pcall(mr, kind, a, n)
+        if okr then return v end
+        return nil
+    end
+
+    local function ptr(a)
+        local v = rd("uintptr", a)
+        if type(v) == "number" and v > LO and v < HI then return v end
+        return nil
+    end
+
+    local function sstr(a)
+        local b = rd("buffer", a, 32)
+        if type(b) ~= "string" or #b < 32 then return nil end
+        local size, sh, cap, ch = up("<I4I4I4I4", b, 17)
+        if sh ~= 0 or ch ~= 0 or size > 256 or cap < size then return nil end
+        if size == 0 then return "" end
+        if cap < 16 then return string.sub(b, 1, size) end
+        local lo, hi = up("<I4I4", b, 1)
+        local at = lo + hi * TWO32
+        if at <= LO or at >= HI then return nil end
+        local d = rd("buffer", at, size)
+        if type(d) ~= "string" or #d < size then return nil end
+        return d
+    end
+
+    local function realNames(addr)
+        local names = {}
+        local cm = addr and ptr(addr + 0x38)
+        if not cm then return names end
+        local first, last = ptr(cm), ptr(cm + 8)
+        if not first or not last or last <= first then return names end
+        local count = floor((last - first) / 16)
+        if count > 16 then count = 16 end
+        for i = 0, count - 1 do
+            local payload = ptr(first + i * 16)
+            local hb = payload and rd("buffer", payload, 48)
+            if type(hb) == "string" and #hb >= 48 then
+                local n, recs
+                if up("<I4", hb, 1) == 0 then
+                    local lo, hi = up("<I4I4", hb, 9)
+                    n, recs = up("<I4", hb, 17), lo + hi * TWO32
+                else
+                    local lo, hi = up("<I4I4", hb, 41)
+                    n, recs = up("<I4", hb, 9), lo + hi * TWO32
+                end
+                if n >= 1 and n < 64 and recs > LO and recs < HI then
+                    local key = ptr(recs)
+                    local name = key and sstr(key)
+                    if name and string.match(name, "^[%a_][%w_]*$") then
+                        local rb = rd("buffer", recs, n * 0x58)
+                        if type(rb) == "string" and #rb >= n * 0x58 then
+                            for k = 0, n - 1 do
+                                local klo, khi = up("<I4I4", rb, k * 0x58 + 1)
+                                local kp = klo + khi * TWO32
+                                if kp > LO and kp < HI then
+                                    local nm = sstr(kp)
+                                    if nm then names[nm] = true end
+                                end
+                            end
+                            return names
+                        end
+                    end
+                end
+            end
+        end
+        return names
+    end
+
+    local NodeAll, listedAt = {}, -100
+
+    local function slice(t0)
+        if clock() - t0 > 0.002 then
+            task.wait(1 / 240)
+            return clock()
+        end
+        return t0
+    end
+
+    local function listNodes()
+        local all = {}
+        local t0 = clock()
+        for _, floorParts in ipairs(workspace:GetChildren()) do
+            if string.match(floorParts.Name, "^Floor%d+Parts$") then
+                local scatter = floorParts:FindFirstChild("Scatter")
+                if scatter then
+                    for _, zone in ipairs(scatter:GetChildren()) do
+                        for _, model in ipairs(zone:GetChildren()) do
+                            local id = model.Address
+                            local n = NodeCache[id]
+                            if n == nil then
+                                n = false
+                                local kind = realNames(id).Node and model:GetAttribute("Node")
+                                local p = type(kind) == "string" and posOf(model)
+                                if p then n = { p = p, text = spaced(kind), key = spaced(kind), field = nodeField(kind), inst = model, gone = false } end
+                                NodeCache[id] = n
+                            end
+                            if n then all[#all + 1] = n end
+                            t0 = slice(t0)
+                        end
+                    end
+                end
+            end
+        end
+        NodeAll = all
+    end
+
+    local function scanNodes()
+        if not (Cfg.ores or Cfg.herbs) then Nodes = {} return end
+        local now = clock()
+        if now - listedAt > 20 then
+            listedAt = now
+            listNodes()
+        end
+        local c = lp.Character
+        local root = c and c:FindFirstChild("HumanoidRootPart")
+        local me = root and root.Position
+        local range = math.min(Cfg.espRange + 40, 300)
+        local list = {}
+        local t0 = clock()
+        for _, n in ipairs(NodeAll) do
+            if Cfg[n.field] then
+                if me then
+                    local dx, dz = n.p.X - me.X, n.p.Z - me.Z
+                    if dx * dx + dz * dz < range * range then
+                        n.gone = n.inst:GetAttribute("Depleted") == true
+                        t0 = slice(t0)
+                    end
+                end
+                if not n.gone then list[#list + 1] = n end
+            end
+        end
+        Nodes = list
+    end
+
+    local function shown(it, d2, showDist)
+        if not showDist then return it.text end
+        local dn = floor(math.sqrt(d2) * 0.28)
+        if it.dn ~= dn then
+            it.dn = dn
+            it.str = it.text .. " [" .. dn .. "m]"
+        end
+        return it.str
+    end
+
+    local DrawRoot, rootAt = nil, 0
+    local ColorKey = {}
+    local function colorOf(field)
+        local k = ColorKey[field]
+        if not k then
+            k = field .. "_color"
+            ColorKey[field] = k
+        end
+        return Cfg[k]
+    end
+
+    local function pass(it)
+        local f = Shared.Filter[it.field]
+        return not f or f[it.key] == true
+    end
+
+    local function draw()
+        used = 0
+        local now = clock()
+        if not DrawRoot or now - rootAt > 0.5 then
+            rootAt = now
+            local c = lp.Character
+            DrawRoot = c and c:FindFirstChild("HumanoidRootPart")
+        end
+        local root = DrawRoot
+        if not root then finish() return end
+        local me = root.Position
+        local mx, my, mz = me.X, me.Y, me.Z
+        local range = Cfg.espRange
+        local far = range * range
+        local showDist = Cfg.espDistance
+        for _, it in ipairs(Items) do
+            local p = it.p
+            local dx, dy, dz = p.X - mx, p.Y - my, p.Z - mz
+            local d2 = dx * dx + dy * dy + dz * dz
+            if d2 <= far and Cfg[it.field] and pass(it) then
+                local s, on = W2S(p)
+                if on then put(shown(it, d2, showDist), colorOf(it.field), floor(s.X), floor(s.Y)) end
+            end
+        end
+        for _, it in ipairs(Nodes) do
+            local p = it.p
+            local dx, dy, dz = p.X - mx, p.Y - my, p.Z - mz
+            local d2 = dx * dx + dy * dy + dz * dz
+            if d2 <= far and Cfg[it.field] and pass(it) then
+                local s, on = W2S(p)
+                if on then put(shown(it, d2, showDist), colorOf(it.field), floor(s.X), floor(s.Y)) end
+            end
+        end
+        local near = {}
+        for _, m in ipairs(Mobs) do
+            local x, y, z = m.x, m.y, m.z
+            if x then
+                local dx, dy, dz = x - mx, y - my, z - mz
+                local d2 = dx * dx + dy * dy + dz * dz
+                if d2 <= far and Cfg[m.field] and pass(m) then
+                    near[m.id] = true
+                    if d2 < 62500 then
+                        local nx, ny, nz = mobPos(m.addr)
+                        if nx then
+                            x, y, z = nx, ny, nz
+                            m.x, m.y, m.z = nx, ny, nz
+                        end
+                    end
+                    local s, on = W2S(Vector3.new(x, y + 3, z))
+                    if on then put(shown(m, d2, showDist), colorOf(m.field), floor(s.X), floor(s.Y)) end
+                end
+            end
+        end
+        Near = near
+        finish()
+    end
+
+    task.spawn(function()
+        local worldAt, mobsAt, farAt, nodesAt = 0, 0, 0, 0
+        while not Library.Unloaded do
+            local now = clock()
+            if now - worldAt >= 2 then
+                worldAt = now
+                pcall(scanWorld)
+                task.wait(0.05)
+            end
+            if now - nodesAt >= 2 then
+                nodesAt = now
+                pcall(scanNodes)
+                task.wait(0.05)
+            end
+            if now - mobsAt >= 1.5 then
+                mobsAt = now
+                pcall(scanMobs)
+            end
+            if now - farAt >= 0.5 then
+                farAt = now
+                pcall(function()
+                    for _, m in ipairs(Mobs) do
+                        if not Near[m.id] or not m.x then m.x, m.y, m.z = mobPos(m.addr) end
+                    end
+                end)
+            end
+            task.wait(0.1)
+        end
+        for _, d in ipairs(Pool) do pcall(function() d.o:Remove() end) end
+    end)
+
+    local drawAt = 0
+    game:GetService("RunService").RenderStepped:Connect(function()
+        if Library.Unloaded then return end
+        local now = clock()
+        if now - drawAt < 1 / 60 then return end
+        drawAt = now
+        pcall(draw)
+    end)
+end
+
+do
+    local mr, up, clock = memory_read, string.unpack, os.clock
+    local lp = game:GetService("Players").LocalPlayer
+    local Str = {}
+    local Handles = {}
+    local Models = {}
+    local Tried = {}
+    local Stats = { parried = 0, hit = 0 }
+    local lastScan, lastMap, cooldownUntil = 0, 0, 0
+
+    local function str(ts)
+        local s = Str[ts]
+        if s ~= nil then return s end
+        s = false
+        local okl, len = pcall(mr, "int", ts + 0x14)
+        if okl and type(len) == "number" and len > 0 and len <= 48 then
+            local okb, b = pcall(mr, "buffer", ts + 0x18, len)
+            if okb and type(b) == "string" and #b == len then s = b end
+        end
+        Str[ts] = s
+        return s
+    end
+
+    local function node(n)
+        local okb, b = pcall(mr, "buffer", n, 32)
+        if not okb or type(b) ~= "string" or #b ~= 32 then return nil end
+        local kptr = up("<I8", b, 17)
+        if up("<i4", b, 29) % 16 ~= 5 or kptr < 65536 then return nil end
+        local key = str(kptr)
+        if not key then return nil end
+        return key, up("<i4", b, 13), b, kptr
+    end
+
+    local function value(b, vtt)
+        if vtt == 3 then return up("<d", b, 1) end
+        if vtt == 1 then return up("<i4", b, 1) ~= 0 end
+        if vtt == 5 then return str(up("<I8", b, 1)) or nil end
+        if vtt == 6 or vtt == 8 then return up("<I8", b, 1) end
+        return nil
+    end
+
+    local function fields(tbl)
+        local out, kinds = {}, {}
+        local okh, hb = pcall(mr, "buffer", tbl, 0x20)
+        if not okh or type(hb) ~= "string" or #hb < 0x20 then return out, kinds end
+        local lsz = hb:byte(5)
+        local np = up("<I8", hb, 0x11)
+        if lsz > 8 or np < 65536 then return out, kinds end
+        for i = 0, 2 ^ lsz - 1 do
+            local key, vtt, b = node(np + i * 32)
+            if key then
+                out[key] = value(b, vtt)
+                kinds[key] = vtt
+            end
+        end
+        return out, kinds
+    end
+
+    local function item(tbl, index)
+        local okh, hb = pcall(mr, "buffer", tbl, 0x20)
+        if not okh or type(hb) ~= "string" or #hb < 0x20 then return nil end
+        local size = up("<i4", hb, 9)
+        local arr = up("<I8", hb, 0x19)
+        if index > size or arr < 65536 then return nil end
+        local okb, b = pcall(mr, "buffer", arr + (index - 1) * 16, 16)
+        if not okb or type(b) ~= "string" or #b ~= 16 then return nil end
+        local vtt = up("<i4", b, 13)
+        return value(b, vtt), vtt
+    end
+
+    local function block(h)
+        local n, v, t = {}, {}, {}
+        local okd, data = pcall(mr, "buffer", h.arr, h.count * 32)
+        if okd and type(data) == "string" and #data == h.count * 32 then
+            for i = 0, h.count - 1 do
+                local o = i * 32
+                local kptr = up("<I8", data, o + 17)
+                if up("<i4", data, o + 29) % 16 == 5 and kptr > 65536 then
+                    local key = str(kptr)
+                    if key then
+                        local vtt = up("<i4", data, o + 13)
+                        n[key] = h.arr + o
+                        v[key] = value(string.sub(data, o + 1, o + 32), vtt)
+                        t[key] = vtt
+                        if key == "attackToken" then h.tokKey = kptr end
+                        if key == "windupUntil" then h.untilKey = kptr end
+                    end
+                end
+            end
+        end
+        h.n, h.v, h.t = n, v, t
+    end
+
+    local Heap = {}
+
+    local function adopt(h, seen, fresh, old)
+        block(h)
+        if not (h.n.attackToken and h.t.attackToken == 3 and h.t.model == 8 and h.n.windupUntil) then return end
+        local okm, inst = pcall(mr, "uintptr", h.v.model + 0x10)
+        if not okm or type(inst) ~= "number" or inst <= 65536 or seen[inst] then return end
+        seen[inst] = true
+        local was = old and old[inst]
+        if was and was.n.attackToken == h.n.attackToken then
+            fresh[#fresh + 1] = was
+            return
+        end
+        h.inst = inst
+        h.tok = h.v.attackToken
+        h.wf = h.v.windupFrom or 0
+        fresh[#fresh + 1] = h
+        if not Heap.key then Heap.key = h.untilKey end
+        if not Heap.anchor then
+            for key, vtt in pairs(h.t) do
+                if vtt == 6 and type(h.v[key]) == "number" then
+                    Heap.anchor = h.v[key]
+                    break
+                end
+            end
+        end
+    end
+
+    local function scan()
+        lastScan = clock()
+        local okg, hits = pcall(getgc, "windupUntil")
+        if not okg or type(hits) ~= "table" then return end
+        local fresh, seen = {}, {}
+        for _, hit in ipairs(hits) do
+            local a = hit.addr
+            if type(a) == "number" then
+                local key, vtt = node(a)
+                if key == "windupUntil" and vtt == 3 then
+                    adopt({ arr = a - 64 * 32, count = 73 }, seen, fresh)
+                end
+            end
+        end
+        Handles = fresh
+    end
+
+    local function header(p)
+        local okb, b = pcall(mr, "buffer", p, 0x40)
+        if not okb or type(b) ~= "string" or #b ~= 0x40 then return nil end
+        local size, blockSize = up("<I4I4", b, 0x21)
+        if size < 0x400 or size > 0x400000 or blockSize < 8 or blockSize > 0x2000 then return nil end
+        return b, size, blockSize
+    end
+
+    local function pageOf(tbl)
+        local okb, back = pcall(mr, "buffer", tbl - 0x10000, 0x10000)
+        if not okb or type(back) ~= "string" or #back ~= 0x10000 then return nil end
+        for o = 0x10000 - 0x40, 0, -8 do
+            local size, blockSize = up("<I4I4", back, o + 0x21)
+            if blockSize == 48 and size >= 0x1000 and size <= 0x100000 then
+                local p = tbl - 0x10000 + o
+                if (tbl - (p + 0x40)) % 48 == 0 and tbl < p + 0x40 + size then return p end
+            end
+        end
+        return nil
+    end
+
+    local function walkTables(visit, whole)
+        local start
+        for _, p in ipairs(Heap.pages or {}) do
+            local b, _, blockSize = header(p)
+            if b and blockSize == 48 then start = p break end
+        end
+        if not start and Heap.anchor then start = pageOf(Heap.anchor) end
+        if not start then return false end
+        local slice = clock()
+        local function breathe()
+            if clock() - slice > 0.004 then
+                task.wait()
+                slice = clock()
+            end
+        end
+        local seenPage, queue, head, tables, texts = { [start] = true }, { start }, 1, {}, {}
+        while head <= #queue and head <= 60000 do
+            local p = queue[head]
+            head = head + 1
+            local b, size, blockSize = header(p)
+            if b then
+                if blockSize == 48 then
+                    tables[#tables + 1] = { p, size }
+                elseif blockSize == 40 and whole then
+                    texts[#texts + 1] = { p, size }
+                end
+                for _, o in ipairs({ 1, 9, 17, 25 }) do
+                    local v = up("<I8", b, o)
+                    if v > 0x10000 and v < 0x7FFFFFFFFFFF and not seenPage[v] then
+                        seenPage[v] = true
+                        queue[#queue + 1] = v
+                    end
+                end
+            end
+            if head % 200 == 0 then breathe() end
+        end
+        if #tables < 4 then return false end
+        for _, pg in ipairs(texts) do
+            local size = math.floor((pg[2] - 0x40) / 40) * 40
+            local okd, data = pcall(mr, "buffer", pg[1] + 0x40, size)
+            if okd and type(data) == "string" and #data == size then whole(pg[1] + 0x40, data) end
+            breathe()
+        end
+        local keep = {}
+        for _, pg in ipairs(tables) do
+            local size = math.floor((pg[2] - 0x40) / 48) * 48
+            local okd, data = pcall(mr, "buffer", pg[1] + 0x40, size)
+            if okd and type(data) == "string" and #data == size then
+                keep[#keep + 1] = pg[1]
+                for o = 0, size - 48, 48 do
+                    if string.byte(data, o + 2) == 6 then
+                        local np = up("<I8", data, o + 0x11)
+                        if np > 0x10000 and np < 0x7FFFFFFFFFFF then
+                            visit(pg[1] + 0x40 + o, string.byte(data, o + 5), np)
+                        end
+                    end
+                end
+            end
+            breathe()
+        end
+        Heap.pages = keep
+        return true
+    end
+
+    local function fastScan()
+        if not Heap.key then return false end
+        local pack = string.pack("<I8", Heap.key)
+        local old = {}
+        for _, h in ipairs(Handles) do old[h.inst] = h end
+        local fresh, seen = {}, {}
+        local done = walkTables(function(_, lsz, np)
+            if lsz < 5 or lsz > 8 then return end
+            local count = 2 ^ lsz
+            local okn, nodes = pcall(mr, "buffer", np, count * 32)
+            if not okn or type(nodes) ~= "string" or #nodes ~= count * 32 then return end
+            local at = 1
+            while true do
+                local f = string.find(nodes, pack, at, true)
+                if not f then return end
+                if (f - 1) % 32 == 16 then
+                    adopt({ arr = np, count = count }, seen, fresh, old)
+                    return
+                end
+                at = f + 1
+            end
+        end)
+        if not done then return false end
+        Handles = fresh
+        lastScan = clock()
+        return true
+    end
+
+    local Clash = {}
+
+    local function clashLocate()
+        local okg, hits = pcall(getgc, "arcColor")
+        if not okg or type(hits) ~= "table" then return end
+        local want = {}
+        for _, hit in ipairs(hits) do
+            local a = hit.addr
+            if type(a) == "number" then
+                local key = node(a)
+                if key == "arcColor" then
+                    local marksSeen, arcsAt = false, nil
+                    for i = -8, 8 do
+                        local k, vtt, b = node(a + i * 32)
+                        if k == "marks" then marksSeen = true end
+                        if k == "arcs" and vtt == 6 then arcsAt = up("<I8", b, 1) end
+                    end
+                    if marksSeen and arcsAt then
+                        want[#want + 1] = a
+                        if not Heap.anchor then Heap.anchor = arcsAt end
+                    end
+                end
+            end
+        end
+        if #want == 0 then return end
+        walkTables(function(tbl, lsz, np)
+            if lsz > 8 then return end
+            local size = 2 ^ lsz * 32
+            for _, a in ipairs(want) do
+                if a >= np and a < np + size then Clash.tbl = tbl end
+            end
+        end)
+    end
+
+    local function clashFast()
+        local keys = {}
+        local found = walkTables(function() end, function(base, data)
+            local at = 1
+            while true do
+                local f = string.find(data, "arcColor", at, true)
+                if not f then return end
+                local o = f - 1 - 0x18
+                if o >= 0 and o % 40 == 0 and string.byte(data, o + 2) == 5 and up("<i4", data, o + 0x15) == 8 then
+                    keys[#keys + 1] = string.pack("<I8", base + o)
+                end
+                at = f + 1
+            end
+        end)
+        if not found or #keys == 0 then return false end
+        walkTables(function(tbl, lsz, np)
+            if Clash.tbl or lsz < 4 or lsz > 7 then return end
+            local count = 2 ^ lsz
+            local okn, nodes = pcall(mr, "buffer", np, count * 32)
+            if not okn or type(nodes) ~= "string" or #nodes ~= count * 32 then return end
+            for _, pack in ipairs(keys) do
+                local at = 1
+                while true do
+                    local f = string.find(nodes, pack, at, true)
+                    if not f then break end
+                    if (f - 1) % 32 == 16 then
+                        local _, kinds = fields(tbl)
+                        if kinds.arcs == 6 and kinds.marks == 6 then Clash.tbl = tbl end
+                        break
+                    end
+                    at = f + 1
+                end
+            end
+        end)
+        return Clash.tbl ~= nil
+    end
+
+    local function clashState()
+        local st, kinds = fields(Clash.tbl)
+        if kinds.arcs ~= 6 or kinds.marks ~= 6 then return nil end
+        return st, kinds
+    end
+
+    local function clashStep(now)
+        if not Clash.tbl then return false end
+        if not Clash.live and now - (Clash.at or 0) < 0.1 then return false end
+        Clash.at = now
+        local st, kinds = clashState()
+        if not st then return false end
+        local on = st.on == true and kinds.start == 3 and kinds.lap == 3
+        if not on then
+            if Clash.live then
+                Clash.live = nil
+            end
+            return false
+        end
+        if not Clash.live or Clash.start ~= st.start then
+            Clash.live = true
+            Clash.start = st.start
+            Clash.offset = nil
+            Clash.sawWait = st.waiting == true
+            Clash.pressed = {}
+            local arcs = {}
+            for i = 1, 12 do
+                local a, at = item(st.arcs, i)
+                if at ~= 6 then break end
+                local f = fields(a)
+                if type(f.pass) ~= "number" or type(f.half) ~= "number" then break end
+                arcs[i] = f
+            end
+            Clash.arcs = arcs
+            if st.waiting ~= true then
+                Clash.offset = st.start - now
+            end
+        end
+        if Clash.sawWait and st.waiting ~= true and not Clash.offset then
+            Clash.offset = st.start - now
+        end
+        if st.waiting == true then Clash.sawWait = true Clash.offset = nil end
+        if not Clash.offset or not Cfg.clash or st.missed == true then return true end
+        local t = now + Clash.offset
+        local from = type(st.from) == "number" and st.from or 1
+        for i = from, #Clash.arcs do
+            local a = Clash.arcs[i]
+            if not Clash.pressed[i] then
+                if t > a.pass + a.half then
+                    Clash.pressed[i] = "late"
+                elseif t >= a.pass - math.min(a.half * 0.5, 0.012) then
+                    local _, mt = item(st.marks, i)
+                    if mt ~= 1 then
+                        Clash.pressed[i] = true
+                        if not isrbxactive or isrbxactive() then
+                            mouse1press()
+                            task.wait()
+                            mouse1release()
+                        end
+                    else
+                        Clash.pressed[i] = "marked"
+                    end
+                    return true
+                else
+                    return true
+                end
+            end
+        end
+        return true
+    end
+
+    local Job = nil
+    pcall(function() Job = game.JobId end)
+
+    function Shared.remember()
+        _G.SaoCache = { job = Job, key = Heap.key, anchor = Heap.anchor, clash = Clash.tbl }
+    end
+
+    local function rescan()
+        if Heap.busy then return end
+        Heap.busy = true
+        task.spawn(function()
+            local okf, done = pcall(fastScan)
+            if not okf or not done then
+                Heap.pages = nil
+                pcall(scan)
+            end
+            if not Clash.tbl and Heap.anchor then
+                pcall(clashFast)
+                if not Clash.tbl then pcall(clashLocate) end
+            end
+            Shared.remember()
+            lastMap = 0
+            Heap.busy = false
+        end)
+    end
+
+    local VK = {
+        Zero = 0x30, One = 0x31, Two = 0x32, Three = 0x33, Four = 0x34, Five = 0x35, Six = 0x36, Seven = 0x37, Eight = 0x38, Nine = 0x39,
+        Space = 0x20, Tab = 0x09, CapsLock = 0x14, LeftShift = 0xA0, RightShift = 0xA1, LeftControl = 0xA2, RightControl = 0xA3,
+        LeftAlt = 0xA4, RightAlt = 0xA5, Backquote = 0xC0, Minus = 0xBD, Equals = 0xBB, LeftBracket = 0xDB, RightBracket = 0xDD,
+        BackSlash = 0xDC, Semicolon = 0xBA, Quote = 0xDE, Comma = 0xBC, Period = 0xBE, Slash = 0xBF,
+    }
+
+    local function blockKey()
+        local key = 0x46
+        local binds = lp:GetAttribute("Keybinds")
+        if type(binds) == "string" then
+            local name = string.match(";" .. binds, "[;,]Block=(%w+)")
+            if name then
+                if #name == 1 and string.match(name, "%u") then
+                    key = string.byte(name)
+                elseif VK[name] then
+                    key = VK[name]
+                end
+            end
+        end
+        Cfg.key = key
+    end
+
+    local function mapModels()
+        lastMap = clock()
+        pcall(blockKey)
+        local folder = workspace:FindFirstChild("ClientMobs")
+        local m = {}
+        if folder then
+            for _, model in ipairs(folder:GetChildren()) do
+                local oka, ad = pcall(function() return model.Address end)
+                if oka and type(ad) == "number" then m[ad] = model end
+            end
+        end
+        Models = m
+        local root = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+        for _, h in ipairs(Handles) do
+            local model = m[h.inst]
+            local part = model and model:FindFirstChild("HumanoidRootPart")
+            h.near = root ~= nil and part ~= nil and (part.Position - root.Position).Magnitude < 90
+        end
+    end
+
+    local function myRoot()
+        local c = lp.Character
+        return c and c:FindFirstChild("HumanoidRootPart"), c
+    end
+
+    local function distance(h)
+        local model = Models[h.inst]
+        local root = myRoot()
+        if not model or not root then return nil end
+        local part = model:FindFirstChild("HumanoidRootPart")
+        if not part then return nil end
+        return (part.Position - root.Position).Magnitude, model
+    end
+
+    local function active()
+        if not Cfg.parry then return false end
+        local key = Shared.Key
+        if not key or key.Mode == ALWAYS or not key.Key then return true end
+        return key.State == true
+    end
+
+    local function telegraph(h, now)
+        block(h)
+        if not h.n.attackToken then return end
+        local v, t = h.v, h.t
+        local info = { kind = "?", tell = "normal" }
+        if t.attack == 6 then
+            local a = fields(v.attack)
+            info.kind = type(a.kind) == "string" and a.kind or "?"
+            info.feint = a.feint ~= nil and a.feint ~= false
+            info.deathblow = a.deathblow ~= nil and a.deathblow ~= false
+            if info.deathblow then
+                info.tell = "deathblow"
+            elseif type(a.tell) == "string" then
+                info.tell = a.tell
+            elseif info.kind == "aoe" or info.kind == "leap" then
+                info.tell = "unblockable"
+            end
+            info.range = type(a.range) == "number" and a.range > 0 and a.range or nil
+        end
+        local span
+        local wf, wu = v.windupFrom or 0, v.windupUntil or 0
+        if wf ~= h.wf and wu > wf then
+            span = wu - wf
+            h.wf = wf
+        elseif t.play == 6 then
+            local p, pt = fields(v.play)
+            if pt.knots == 6 and pt.clip == 6 then
+                local third, kt = item(p.knots, 3)
+                if kt == 6 then
+                    local real = fields(third).real
+                    local clip, ct = fields(p.clip)
+                    if type(real) == "number" then
+                        span = real
+                        local jump = info.kind == "leap" or info.kind == "ricochet"
+                        if ct.impact == 6 and not jump and type(clip.windup) == "number" then
+                            local first, ft = item(clip.impact, 1)
+                            if ft == 3 then span = real + (first - clip.windup) end
+                        end
+                    end
+                end
+            end
+        end
+        if not span or span < 0.05 or span > 8 then
+            h.due = nil
+            return
+        end
+        h.due = now + span
+        h.span = span
+        h.info = info
+        h.pressed = nil
+        h.judge = nil
+    end
+
+    local Pad = 4
+
+    local function hurtAt()
+        local c = lp.Character
+        return c and c:GetAttribute("LastHurtAt")
+    end
+
+    local function press(h, now, model)
+        h.pressed = now
+        h.hurt = hurtAt()
+        h.stun = model and model:GetAttribute("StunnedUntil")
+        h.judge = h.due + 0.6
+        cooldownUntil = now + 1.2
+        task.spawn(function()
+            keypress(Cfg.key)
+            task.wait(0.05)
+            keyrelease(Cfg.key)
+        end)
+    end
+
+    local function step()
+        local now = clock()
+        local okc, busy = pcall(clashStep, now)
+        Shared.inClash = okc and busy == true
+        if Shared.inClash then return end
+        if now - lastMap > 1 then mapModels() end
+        local soonest
+        local poll = now >= (Shared.pollAt or 0)
+        if poll then Shared.pollAt = now + 1 / 60 end
+        for i = #Handles, 1, -1 do
+            local h = Handles[i]
+            local gone = false
+            if poll and h.near then
+                local okb, b = pcall(mr, "buffer", h.n.attackToken, 32)
+                if not okb or type(b) ~= "string" or #b ~= 32 or up("<I8", b, 17) ~= h.tokKey or up("<i4", b, 13) ~= 3 then
+                    table.remove(Handles, i)
+                    gone = true
+                else
+                    local tok = up("<d", b, 1)
+                    if tok ~= h.tok then
+                        h.tok = tok
+                        telegraph(h, now)
+                    end
+                end
+            end
+            if not gone then
+                if h.due then
+                    local d, model
+                    if h.pressed == nil then
+                        if not soonest or h.due < soonest.due then soonest = h end
+                        if now >= h.due - Cfg.lead / 1000 then
+                            d, model = distance(h)
+                            local info = h.info
+                            local c = lp.Character
+                            if not active() then
+                                h.pressed = false
+                            elseif not d or d > (info.range and info.range + Pad or Cfg.range) then
+                                h.pressed = false
+                                if d and info.range and d < info.range + 20 then
+                                    h.far = d
+                                    h.hurt = hurtAt()
+                                end
+                            elseif info.feint or info.tell ~= "normal" then
+                                h.pressed = false
+                            elseif info.kind ~= "melee" and info.kind ~= "charge" and info.kind ~= "?" then
+                                h.pressed = false
+                            elseif now < cooldownUntil or (isrbxactive and not isrbxactive()) then
+                                h.pressed = false
+                            elseif c and c:GetAttribute("Sheathed") == true then
+                                h.pressed = false
+                            else
+                                press(h, now, model)
+                            end
+                        end
+                    elseif h.pressed and h.judge and now >= h.judge then
+                        d, model = distance(h)
+                        local stun = model and model:GetAttribute("StunnedUntil")
+                        if hurtAt() ~= h.hurt then
+                            Stats.hit = Stats.hit + 1
+                        elseif stun ~= h.stun then
+                            Stats.parried = Stats.parried + 1
+                            cooldownUntil = 0
+                        end
+                        h.judge = nil
+                        h.due = nil
+                    elseif h.pressed == false and now > h.due + (h.far and 0.6 or 0.2) then
+                        if h.far then
+                            if hurtAt() ~= h.hurt and Pad < 14 then Pad = Pad + 2 end
+                            h.far = nil
+                        end
+                        h.due = nil
+                    end
+                end
+            end
+        end
+        if now - (Shared.shown or 0) > 0.25 then
+            Shared.shown = now
+            pcall(function()
+                Shared.Score:SetText(string.format("Parried %d / hit %d", Stats.parried, Stats.hit))
+            end)
+        end
+        if Shared.wantScan then
+            Shared.wantScan = false
+            rescan()
+            return
+        end
+        if active() and not Heap.busy and now - lastScan > 3 and now - (Shared.checkAt or 0) > 1 then
+            Shared.checkAt = now
+            local known = {}
+            for _, h in ipairs(Handles) do known[h.inst] = true end
+            local root = myRoot()
+            if root then
+                for ad, model in pairs(Models) do
+                    if not known[ad] and now - (Tried[ad] or 0) > 10 then
+                        local part = model:FindFirstChild("HumanoidRootPart")
+                        if part and (part.Position - root.Position).Magnitude < 80 then
+                            Tried[ad] = now
+                            Shared.wantScan = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local Saved = _G.SaoCache
+    if type(Saved) == "table" and Saved.job == Job and type(Saved.key) == "number" and type(Saved.anchor) == "number" then
+        Heap.key, Heap.anchor = Saved.key, Saved.anchor
+        if type(Saved.clash) == "number" then
+            Clash.tbl = Saved.clash
+            local okc, st = pcall(clashState)
+            if not okc or not st then Clash.tbl = nil end
+        end
+        local okf, done = pcall(fastScan)
+        if not okf or not done or #Handles == 0 then
+            Heap.pages = nil
+            Heap.key, Heap.anchor = nil, nil
+            scan()
+        end
+    else
+        scan()
+    end
+    if not Clash.tbl and Heap.anchor then
+        pcall(clashFast)
+        if not Clash.tbl then pcall(clashLocate) end
+    end
+    Shared.remember()
+    mapModels()
+    Shared.wantScan = true
+    while not Library.Unloaded do
+        local oks, err = pcall(step)
+        if not oks then
+            warn("[parry] " .. tostring(err))
+            task.wait(1)
+        end
+        if Shared.inClash then task.wait() else task.wait(1 / 120) end
+    end
+end
