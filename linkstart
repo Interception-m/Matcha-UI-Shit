@@ -37,10 +37,10 @@ do
         Cfg.parry = State == true
     end })
     Shared.Key = Parry:Label({ Message = "Activation type" }):Keybind({ Flag = "parry_key", Mode = ALWAYS, Default = "F6" })
-    Parry:Button({ Name = "Rescan mobs", Callback = function()
-        Shared.wantScan = true
+    Cfg.players = false
+    Parry:Toggle({ Name = "Parry players", Flag = "parry_players", Callback = function(State)
+        Cfg.players = State == true
     end })
-    Shared.Score = Parry:Label({ Message = "Parried 0 / hit 0" })
     Cfg.clash = false
     Parry:Toggle({ Name = "Auto clash", Flag = "clash_enabled", Callback = function(State)
         Cfg.clash = State == true
@@ -462,26 +462,37 @@ do
     local function listNodes()
         local all = {}
         local t0 = clock()
-        for _, floorParts in ipairs(workspace:GetChildren()) do
-            if string.match(floorParts.Name, "^Floor%d+Parts$") then
-                local scatter = floorParts:FindFirstChild("Scatter")
+        local zones = {}
+        for _, top in ipairs(workspace:GetChildren()) do
+            local class = top.ClassName
+            if string.match(top.Name, "^Floor%d+Parts$") then
+                local scatter = top:FindFirstChild("Scatter")
                 if scatter then
-                    for _, zone in ipairs(scatter:GetChildren()) do
-                        for _, model in ipairs(zone:GetChildren()) do
-                            local id = model.Address
-                            local n = NodeCache[id]
-                            if n == nil then
-                                n = false
-                                local kind = realNames(id).Node and model:GetAttribute("Node")
-                                local p = type(kind) == "string" and posOf(model)
-                                if p then n = { p = p, text = spaced(kind), key = spaced(kind), field = nodeField(kind), inst = model, gone = false } end
-                                NodeCache[id] = n
-                            end
-                            if n then all[#all + 1] = n end
-                            t0 = slice(t0)
-                        end
-                    end
+                    for _, zone in ipairs(scatter:GetChildren()) do zones[#zones + 1] = zone end
                 end
+            elseif class == "Model" or class == "Folder" then
+                for _, group in ipairs(top:GetChildren()) do
+                    if group.ClassName == "Folder" then
+                        local first = group:FindFirstChildOfClass("Model")
+                        if first and realNames(first.Address).Node then zones[#zones + 1] = group end
+                    end
+                    t0 = slice(t0)
+                end
+            end
+        end
+        for _, zone in ipairs(zones) do
+            for _, model in ipairs(zone:GetChildren()) do
+                local id = model.Address
+                local n = NodeCache[id]
+                if n == nil then
+                    n = false
+                    local kind = realNames(id).Node and model:GetAttribute("Node")
+                    local p = type(kind) == "string" and posOf(model)
+                    if p then n = { p = p, text = spaced(kind), key = spaced(kind), field = nodeField(kind), inst = model, gone = false } end
+                    NodeCache[id] = n
+                end
+                if n then all[#all + 1] = n end
+                t0 = slice(t0)
             end
         end
         NodeAll = all
@@ -646,7 +657,6 @@ do
     local Handles = {}
     local Models = {}
     local Tried = {}
-    local Stats = { parried = 0, hit = 0 }
     local lastScan, lastMap, cooldownUntil = 0, 0, 0
 
     local function str(ts)
@@ -1036,7 +1046,7 @@ do
     pcall(function() Job = game.JobId end)
 
     function Shared.remember()
-        _G.SaoCache = { job = Job, key = Heap.key, anchor = Heap.anchor, clash = Clash.tbl }
+        _G.SaoCache = { job = Job, key = Heap.key, anchor = Heap.anchor, clash = Clash.tbl, pose = Shared.poseTable }
     end
 
     local function rescan()
@@ -1195,11 +1205,181 @@ do
         end)
     end
 
+    local Pose = { seen = {}, due = {}, chars = {}, tried = -100, mapped = 0 }
+
+    local function poseNodes(tbl)
+        local okh, hb = pcall(mr, "buffer", tbl, 0x20)
+        if not okh or type(hb) ~= "string" or #hb ~= 0x20 or string.byte(hb, 2) ~= 6 then return nil end
+        local lsz, np = string.byte(hb, 5), up("<I8", hb, 0x11)
+        if lsz > 10 or np < 65536 then return nil end
+        local size = 2 ^ lsz * 32
+        local okn, nodes = pcall(mr, "buffer", np, size)
+        if not okn or type(nodes) ~= "string" or #nodes ~= size then return nil end
+        return nodes, size
+    end
+
+    local function poseValid(tbl)
+        local nodes, size = poseNodes(tbl)
+        if not nodes then return false end
+        local keyed = false
+        for o = 0, size - 32, 32 do
+            if string.byte(nodes, o + 29) % 16 == 8 then
+                keyed = true
+                if string.byte(nodes, o + 13) == 6 then
+                    local _, kinds = fields(up("<I8", nodes, o + 1))
+                    return kinds.started == 3 and kinds.lastFrame == 3 and kinds.keys == 6
+                end
+            end
+        end
+        return keyed and nil
+    end
+
+    local function poseLocate()
+        local found = {}
+        local done = walkTables(function(tbl, lsz, np)
+            if lsz < 2 or lsz > 8 then return end
+            local size = 2 ^ lsz * 32
+            local okn, nodes = pcall(mr, "buffer", np, size)
+            if not okn or type(nodes) ~= "string" or #nodes ~= size then return end
+            for o = 0, size - 32, 32 do
+                if string.byte(nodes, o + 29) % 16 == 8 and string.byte(nodes, o + 13) == 6 then
+                    found[#found + 1] = tbl
+                    return
+                end
+            end
+        end)
+        if not done then return end
+        for _, tbl in ipairs(found) do
+            if poseValid(tbl) == true then
+                Pose.tbl = tbl
+                Shared.poseTable = tbl
+                Shared.remember()
+                return
+            end
+        end
+    end
+
+    local function poseChars(now)
+        Pose.mapped = now
+        local chars = {}
+        local mine = lp.Character
+        for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
+            local c = p.Character
+            if c and c ~= mine then
+                local root = c:FindFirstChild("HumanoidRootPart")
+                if root then chars[c.Address] = root end
+            end
+        end
+        if mine then chars[mine.Address] = nil end
+        Pose.chars = chars
+    end
+
+    local function poseRead(ud, st, now)
+        local okm, inst = pcall(mr, "uintptr", ud + 0x10)
+        if not okm or type(inst) ~= "number" then return end
+        local root = Pose.chars[inst]
+        if not root then return end
+        local f, kinds = fields(st)
+        if kinds.action ~= 6 or kinds.started ~= 3 or kinds.lastFrame ~= 3 then return end
+        local a, ak = fields(f.action)
+        if type(a.windup) ~= "number" or ak.hits ~= 6 then return end
+        local spent = f.lastFrame - f.started - (type(f.lag) == "number" and f.lag or 0)
+        if spent < 0 then spent = 0 end
+        local times, reach = {}, 9
+        for i = 1, 8 do
+            local entry, et = item(a.hits, i)
+            if et ~= 6 then break end
+            local hit = fields(entry)
+            local at = type(hit.cutAt) == "number" and hit.cutAt or hit.at
+            if type(at) == "number" then
+                local left = a.windup + at - spent
+                if left >= -0.05 and left <= 4 then
+                    local last = times[#times]
+                    if not last or now + left - last > 0.12 then times[#times + 1] = now + left end
+                end
+            end
+            if type(hit.range) == "number" and hit.range > reach then reach = hit.range end
+        end
+        if #times == 0 then return end
+        Pose.due[ud] = { times = times, turn = 1, st = st, root = root, range = reach }
+    end
+
+    local function poseStep(now)
+        if not Cfg.players then return end
+        if not Pose.tbl then
+            if not Pose.busy and not Heap.busy and Heap.anchor and now - Pose.tried > 10 then
+                Pose.tried = now
+                Pose.busy = true
+                task.spawn(function()
+                    pcall(poseLocate)
+                    Pose.busy = false
+                end)
+            end
+            return
+        end
+        if now - Pose.mapped > 1 then poseChars(now) end
+        local nodes, size = poseNodes(Pose.tbl)
+        if not nodes then
+            Pose.fails = (Pose.fails or 0) + 1
+            if Pose.fails > 240 then Pose.tbl, Shared.poseTable, Pose.fails = nil, nil, 0 end
+            return
+        end
+        Pose.fails = 0
+        if nodes ~= Pose.last then
+            Pose.last = nodes
+            local seen, live = Pose.seen, {}
+            for o = 0, size - 32, 32 do
+                if string.byte(nodes, o + 29) % 16 == 8 and string.byte(nodes, o + 13) == 6 then
+                    local st, ud = up("<I8", nodes, o + 1), up("<I8", nodes, o + 17)
+                    live[ud] = st
+                    if seen[ud] ~= st then poseRead(ud, st, now) end
+                end
+            end
+            for ud, pending in pairs(Pose.due) do
+                if live[ud] ~= pending.st then Pose.due[ud] = nil end
+            end
+            Pose.seen = live
+        end
+        for ud, pending in pairs(Pose.due) do
+            local at = pending.times[pending.turn]
+            if now >= at - Cfg.lead / 1000 then
+                pending.turn = pending.turn + 1
+                if pending.turn > #pending.times then Pose.due[ud] = nil end
+                local mine = myRoot()
+                local c = lp.Character
+                local free = now >= cooldownUntil
+                if not free and Pose.landed and now >= Pose.landed and now - (Pose.pressed or 0) >= 0.1 and hurtAt() == Pose.hurt then free = true end
+                if mine and active() and now < at + 0.05 and free
+                    and (not isrbxactive or isrbxactive()) and not (c and c:GetAttribute("Sheathed") == true) then
+                    local okp, gap, facing = pcall(function()
+                        local from = pending.root.Position
+                        local to = mine.Position
+                        local dx, dz = to.X - from.X, to.Z - from.Z
+                        local flat = math.sqrt(dx * dx + dz * dz)
+                        local look = pending.root.CFrame.LookVector
+                        local toward = flat > 0.5 and (dx * look.X + dz * look.Z) / flat or 1
+                        return (to - from).Magnitude, toward
+                    end)
+                    if okp and gap <= pending.range + Pad and facing > 0.2 then
+                        cooldownUntil = now + 1.2
+                        Pose.pressed, Pose.landed, Pose.hurt = now, at, hurtAt()
+                        task.spawn(function()
+                            keypress(Cfg.key)
+                            task.wait(0.05)
+                            keyrelease(Cfg.key)
+                        end)
+                    end
+                end
+            end
+        end
+    end
+
     local function step()
         local now = clock()
         local okc, busy = pcall(clashStep, now)
         Shared.inClash = okc and busy == true
         if Shared.inClash then return end
+        pcall(poseStep, now)
         if now - lastMap > 1 then mapModels() end
         local soonest
         local poll = now >= (Shared.pollAt or 0)
@@ -1252,12 +1432,7 @@ do
                     elseif h.pressed and h.judge and now >= h.judge then
                         d, model = distance(h)
                         local stun = model and model:GetAttribute("StunnedUntil")
-                        if hurtAt() ~= h.hurt then
-                            Stats.hit = Stats.hit + 1
-                        elseif stun ~= h.stun then
-                            Stats.parried = Stats.parried + 1
-                            cooldownUntil = 0
-                        end
+                        if hurtAt() == h.hurt and stun ~= h.stun then cooldownUntil = 0 end
                         h.judge = nil
                         h.due = nil
                     elseif h.pressed == false and now > h.due + (h.far and 0.6 or 0.2) then
@@ -1269,12 +1444,6 @@ do
                     end
                 end
             end
-        end
-        if now - (Shared.shown or 0) > 0.25 then
-            Shared.shown = now
-            pcall(function()
-                Shared.Score:SetText(string.format("Parried %d / hit %d", Stats.parried, Stats.hit))
-            end)
         end
         if Shared.wantScan then
             Shared.wantScan = false
@@ -1303,6 +1472,10 @@ do
     local Saved = _G.SaoCache
     if type(Saved) == "table" and Saved.job == Job and type(Saved.key) == "number" and type(Saved.anchor) == "number" then
         Heap.key, Heap.anchor = Saved.key, Saved.anchor
+        if type(Saved.pose) == "number" and poseValid(Saved.pose) ~= false then
+            Pose.tbl = Saved.pose
+            Shared.poseTable = Saved.pose
+        end
         if type(Saved.clash) == "number" then
             Clash.tbl = Saved.clash
             local okc, st = pcall(clashState)
