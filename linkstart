@@ -459,27 +459,51 @@ do
         return t0
     end
 
-    local function listNodes()
-        local all = {}
-        local t0 = clock()
+    local Zones, zonesAt = {}, -100
+
+    local function holdsNodes(group)
+        local seen = 0
+        for _, child in ipairs(group:GetChildren()) do
+            if child.ClassName == "Model" then
+                if realNames(child.Address).Node then return true end
+                seen = seen + 1
+                if seen >= 3 then return false end
+            end
+        end
+        return false
+    end
+
+    local function findZones()
         local zones = {}
+        local t0 = clock()
         for _, top in ipairs(workspace:GetChildren()) do
             local class = top.ClassName
-            if string.match(top.Name, "^Floor%d+Parts$") then
-                local scatter = top:FindFirstChild("Scatter")
-                if scatter then
-                    for _, zone in ipairs(scatter:GetChildren()) do zones[#zones + 1] = zone end
-                end
-            elseif class == "Model" or class == "Folder" then
+            if class == "Model" or class == "Folder" then
                 for _, group in ipairs(top:GetChildren()) do
                     if group.ClassName == "Folder" then
-                        local first = group:FindFirstChildOfClass("Model")
-                        if first and realNames(first.Address).Node then zones[#zones + 1] = group end
+                        if holdsNodes(group) then
+                            zones[#zones + 1] = group
+                        else
+                            for _, inner in ipairs(group:GetChildren()) do
+                                if inner.ClassName == "Folder" and holdsNodes(inner) then zones[#zones + 1] = inner end
+                            end
+                        end
+                        t0 = slice(t0)
                     end
-                    t0 = slice(t0)
                 end
             end
         end
+        Zones = zones
+    end
+
+    local function listNodes()
+        local all = {}
+        local t0 = clock()
+        if clock() - zonesAt > 60 or #Zones == 0 then
+            zonesAt = clock()
+            findZones()
+        end
+        local zones = Zones
         for _, zone in ipairs(zones) do
             for _, model in ipairs(zone:GetChildren()) do
                 local id = model.Address
