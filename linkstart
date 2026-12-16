@@ -28,7 +28,7 @@ local Shared = {}
 Window:SetTab(1)
 
 local ALWAYS = "Always on"
-local Cfg = { parry = false, key = 0x46 }
+local Cfg = { parry = false, key = 0x46, dodgeKey = 0x51 }
 
 do
     local Parry = Box(Combat, "Auto parry", 0, 12, 0, 24)
@@ -40,6 +40,10 @@ do
     Cfg.players = false
     Parry:Toggle({ Name = "Parry players", Flag = "parry_players", Callback = function(State)
         Cfg.players = State == true
+    end })
+    Cfg.dodge = false
+    Parry:Toggle({ Name = "Auto dodge unblockables", Flag = "dodge_enabled", Callback = function(State)
+        Cfg.dodge = State == true
     end })
     Cfg.clash = false
     Parry:Toggle({ Name = "Auto clash", Flag = "clash_enabled", Callback = function(State)
@@ -54,6 +58,10 @@ do
     Cfg.dash = false
     Extra:Toggle({ Name = "Inf dash", Flag = "dash_enabled", Callback = function(State)
         Cfg.dash = State == true
+    end })
+    Cfg.walk = false
+    Extra:Toggle({ Name = "No slowdown", Flag = "walk_enabled", Callback = function(State)
+        Cfg.walk = State == true
     end })
     Cfg.boost = false
     Extra:Toggle({ Name = "Auto boost skills", Flag = "boost_enabled", Callback = function(State)
@@ -293,7 +301,6 @@ Library:Init()
 do
     local mr, up, clock, floor = memory_read, string.unpack, os.clock, math.floor
     local W2S, V2 = WorldToScreen, Vector2.new
-    local RS = game:GetService("ReplicatedStorage")
     local lp = game:GetService("Players").LocalPlayer
     local FONT = (Drawing.Fonts and Drawing.Fonts.UI) or 0
     local CF_POS = 0xC4
@@ -370,6 +377,12 @@ do
         return x, y, z
     end
 
+    local function whereIs(m)
+        if not m.part then return mobPos(m.addr) end
+        local okp, p = pcall(function() return m.part.Position end)
+        if okp and p then return p.X, p.Y, p.Z end
+    end
+
     local function checkMobs(handles)
         local h = handles[1]
         if not h then return nil end
@@ -391,10 +404,15 @@ do
         return t0
     end
 
+    local function idOf(h)
+        if h.ClassName == "Model" then return h.Name .. h.Address end
+        return h.Name
+    end
+
     local function learnMobs(handles)
         local t0 = clock()
         for _, h in ipairs(handles) do
-            local id = h.Name
+            local id = idOf(h)
             if not Static[id] then
                 local name = h:GetAttribute("DisplayName") or h:GetAttribute("MobId") or id
                 local level = h:GetAttribute("Level")
@@ -414,23 +432,25 @@ do
     local function scanMobs()
         local list = {}
         if not (Cfg.mobs or Cfg.elites) then Mobs = list return end
-        local f = RS:FindFirstChild("Mobs")
-        if not f then Mobs = list return end
-        local handles = f:GetChildren()
-        learnMobs(handles)
-        if mobsOk == nil then
-            mobsOk = checkMobs(handles)
-            if mobsOk == false then warn("[esp] mob positions unreadable on this Roblox build, mob ESP is off") end
+        local rs = game:GetService("ReplicatedStorage")
+        local f = rs and rs:FindFirstChild("Mobs")
+        local handles = f and f:GetChildren() or {}
+        if not mobsOk then mobsOk = checkMobs(handles) end
+        local models = #handles == 0 or not mobsOk
+        if models then
+            f = workspace:FindFirstChild("ClientMobs")
+            handles = f and f:GetChildren() or {}
         end
-        if not mobsOk then Mobs = list return end
+        learnMobs(handles)
         local old = {}
         for _, m in ipairs(Mobs) do old[m.id] = m end
         for _, h in ipairs(handles) do
-            local id = h.Name
+            local id = idOf(h)
             local st = Static[id]
             if st then
                 local m = old[id] or { id = id }
                 m.addr = st.addr
+                if models then m.part = h:FindFirstChild("HumanoidRootPart") or m.part end
                 m.field = st.elite and "elites" or "mobs"
                 m.key = st.name
                 if Cfg.espHealth and Near[id] and type(st.most) == "number" then
@@ -727,7 +747,7 @@ do
                 if d2 <= far and Cfg[m.field] and pass(m) then
                     near[m.id] = true
                     if d2 < 62500 then
-                        local nx, ny, nz = mobPos(m.addr)
+                        local nx, ny, nz = whereIs(m)
                         if nx then
                             x, y, z = nx, ny, nz
                             m.x, m.y, m.z = nx, ny, nz
@@ -764,7 +784,7 @@ do
                 farAt = now
                 pcall(function()
                     for _, m in ipairs(Mobs) do
-                        if not Near[m.id] or not m.x then m.x, m.y, m.z = mobPos(m.addr) end
+                        if not Near[m.id] or not m.x then m.x, m.y, m.z = whereIs(m) end
                     end
                 end)
             end
@@ -785,6 +805,7 @@ end
 
 do
     local mr, up, clock = memory_read, string.unpack, os.clock
+    local TAG, NODE, ARRAY = 1, 0x21, 0x29
     local lp = game:GetService("Players").LocalPlayer
     local Str = {}
     local Handles = {}
@@ -825,10 +846,10 @@ do
 
     local function fields(tbl)
         local out, kinds = {}, {}
-        local okh, hb = pcall(mr, "buffer", tbl, 0x20)
-        if not okh or type(hb) ~= "string" or #hb < 0x20 then return out, kinds end
+        local okh, hb = pcall(mr, "buffer", tbl, 0x30)
+        if not okh or type(hb) ~= "string" or #hb < 0x30 then return out, kinds end
         local lsz = hb:byte(5)
-        local np = up("<I8", hb, 0x11)
+        local np = up("<I8", hb, NODE)
         if lsz > 8 or np < 65536 then return out, kinds end
         for i = 0, 2 ^ lsz - 1 do
             local key, vtt, b = node(np + i * 32)
@@ -841,10 +862,10 @@ do
     end
 
     local function item(tbl, index)
-        local okh, hb = pcall(mr, "buffer", tbl, 0x20)
-        if not okh or type(hb) ~= "string" or #hb < 0x20 then return nil end
+        local okh, hb = pcall(mr, "buffer", tbl, 0x30)
+        if not okh or type(hb) ~= "string" or #hb < 0x30 then return nil end
         local size = up("<i4", hb, 9)
-        local arr = up("<I8", hb, 0x19)
+        local arr = up("<I8", hb, ARRAY)
         if index > size or arr < 65536 then return nil end
         local okb, b = pcall(mr, "buffer", arr + (index - 1) * 16, 16)
         if not okb or type(b) ~= "string" or #b ~= 16 then return nil end
@@ -953,9 +974,9 @@ do
     local function moduleAnchor()
         local list = {}
         pcall(function()
-            local rs = game:GetService("ReplicatedStorage")
-            local groups = { rs, rs:FindFirstChild("Shared"), rs:FindFirstChild("Packages") }
-            for i = 1, 3 do
+            local ps, rs = lp:FindFirstChild("PlayerScripts"), game:GetService("ReplicatedStorage")
+            local groups = { ps and ps:FindFirstChild("CombatClient") or false, rs and rs:FindFirstChild("Shared") or false, rs or false, ps or false }
+            for i = 1, 4 do
                 local group, taken = groups[i], 0
                 for _, c in ipairs(group and group:GetChildren() or {}) do
                     if c.ClassName == "ModuleScript" and taken < 12 then
@@ -980,7 +1001,7 @@ do
                                 if q > 0x10000 and q < 0x7FFFFFFFFFFF and q % 8 == 0 and not tried[q] then
                                     tried[q] = true
                                     local okh, hb = pcall(mr, "buffer", q, 8)
-                                    if okh and type(hb) == "string" and #hb == 8 and string.byte(hb, 2) == 6 and string.byte(hb, 5) <= 20 then
+                                    if okh and type(hb) == "string" and #hb == 8 and string.byte(hb, TAG) == 6 and string.byte(hb, 5) <= 20 then
                                         local page = pageOf(q)
                                         if page then
                                             tests = tests + 1
@@ -1059,8 +1080,8 @@ do
             if okd and type(data) == "string" and #data == size then
                 keep[#keep + 1] = pg[1]
                 for o = 0, size - 48, 48 do
-                    if string.byte(data, o + 2) == 6 then
-                        local np = up("<I8", data, o + 0x11)
+                    if string.byte(data, o + TAG) == 6 then
+                        local np = up("<I8", data, o + NODE)
                         if np > 0x10000 and np < 0x7FFFFFFFFFFF then
                             visit(pg[1] + 0x40 + o, string.byte(data, o + 5), np)
                         end
@@ -1081,7 +1102,7 @@ do
                 local f = string.find(data, text, at, true)
                 if not f then return end
                 local o = f - 1 - 0x18
-                if o >= 0 and o % 40 == 0 and string.byte(data, o + 2) == 5 and up("<i4", data, o + 0x15) == #text then
+                if o >= 0 and o % 40 == 0 and string.byte(data, o + TAG) == 5 and up("<i4", data, o + 0x15) == #text then
                     keys[#keys + 1] = string.pack("<I8", base + o)
                 end
                 at = f + 1
@@ -1258,25 +1279,23 @@ do
         BackSlash = 0xDC, Semicolon = 0xBA, Quote = 0xDE, Comma = 0xBC, Period = 0xBE, Slash = 0xBF,
     }
 
-    local function blockKey()
-        local key = 0x46
+    local function bound(binds, action, default)
+        if type(binds) ~= "string" then return default end
+        local name = string.match(";" .. binds, "[;,]" .. action .. "=(%w+)")
+        if not name then return default end
+        if #name == 1 and string.match(name, "%u") then return string.byte(name) end
+        return VK[name] or default
+    end
+
+    local function readKeys()
         local binds = lp:GetAttribute("Keybinds")
-        if type(binds) == "string" then
-            local name = string.match(";" .. binds, "[;,]Block=(%w+)")
-            if name then
-                if #name == 1 and string.match(name, "%u") then
-                    key = string.byte(name)
-                elseif VK[name] then
-                    key = VK[name]
-                end
-            end
-        end
-        Cfg.key = key
+        Cfg.key = bound(binds, "Block", 0x46)
+        Cfg.dodgeKey = bound(binds, "Dodge", 0x51)
     end
 
     local function mapModels()
         lastMap = clock()
-        pcall(blockKey)
+        pcall(readKeys)
         local folder = workspace:FindFirstChild("ClientMobs")
         local m = {}
         if folder then
@@ -1315,19 +1334,24 @@ do
         return key.State == true
     end
 
+    local Tells = { normal = true, unblockable = true, deathblow = true }
+    local Evadable = { melee = true, charge = true, aoe = true, leap = true }
+
     local function telegraph(h, now)
+        h.evade = nil
         block(h)
         if not h.n.attackToken then return end
         local v, t = h.v, h.t
         local info = { kind = "?", tell = "normal" }
         if t.attack == 6 then
-            local a = fields(v.attack)
+            local a, ak = fields(v.attack)
+            info.def, info.spot = a, ak.at == 6 and fields(a.at) or nil
             info.kind = type(a.kind) == "string" and a.kind or "?"
             info.feint = a.feint ~= nil and a.feint ~= false
             info.deathblow = a.deathblow ~= nil and a.deathblow ~= false
             if info.deathblow then
                 info.tell = "deathblow"
-            elseif type(a.tell) == "string" then
+            elseif type(a.tell) == "string" and Tells[a.tell] then
                 info.tell = a.tell
             elseif info.kind == "aoe" or info.kind == "leap" then
                 info.tell = "unblockable"
@@ -1365,6 +1389,15 @@ do
         h.info = info
         h.pressed = nil
         h.judge = nil
+        local ranged = info.kind == "aoe" or info.kind == "leap"
+        if Evadable[info.kind] and not info.feint and (ranged or info.tell ~= "normal") and (tonumber(info.def.damage) or 0) > 0 then
+            local lasts = tonumber(info.def.duration) or 0.6
+            h.evade = {
+                due = h.due,
+                at = h.due + (info.kind == "leap" and lasts or 0),
+                stop = h.due + (info.kind == "charge" and lasts or 0),
+            }
+        end
     end
 
     local Pad, LEAD, RANGE = 4, 0.12, 16
@@ -1382,6 +1415,88 @@ do
         end)
     end
 
+    local function tapDodge(now)
+        if now < (Shared.dodgeAt or 0) then return end
+        Shared.dodgeAt = now + 0.3
+        task.spawn(function()
+            for _ = 1, 3 do
+                keypress(Cfg.dodgeKey)
+                task.wait(0.025)
+                keyrelease(Cfg.dodgeKey)
+                task.wait(0.015)
+            end
+        end)
+    end
+
+    local function circled(radius, mine)
+        local folder = workspace:FindFirstChild("ClientFX")
+        local matched, inside = false, false
+        for _, part in ipairs(folder and folder:GetChildren() or {}) do
+            if part.Name == "AttackCircle" then
+                local r = part.Size.X / 2
+                if math.abs(r - radius) <= radius * 0.15 + 0.3 then
+                    matched = true
+                    local at = part.Position
+                    if math.sqrt((at.X - mine.X) ^ 2 + (at.Z - mine.Z) ^ 2) <= r + 2.5 and math.abs(at.Y - mine.Y) < 20 then
+                        inside = true
+                    end
+                end
+            end
+        end
+        return matched, inside
+    end
+
+    local function threatened(info, from, look, mine)
+        local def = info.def
+        local dx, dz = mine.X - from.X, mine.Z - from.Z
+        local flat = math.sqrt(dx * dx + dz * dz)
+        local facing = flat > 0.5 and (dx * look.X + dz * look.Z) / flat or 1
+        local radius = tonumber(def.radius)
+        if info.kind == "aoe" or info.kind == "leap" then
+            radius = radius or 8
+            local matched, inside = circled(radius, mine)
+            if matched then return inside end
+            if info.kind == "aoe" and not info.spot and not def.centered then
+                return facing > 0.6 and flat <= (tonumber(def.maxRange) or 20) + radius + 4
+            end
+            if info.spot then
+                local left, ahead = tonumber(info.spot.left) or 0, tonumber(info.spot.ahead) or 0
+                dx = dx - look.X * ahead - look.Z * left
+                dz = dz - look.Z * ahead + look.X * left
+                flat = math.sqrt(dx * dx + dz * dz)
+            end
+            return flat <= radius + (info.kind == "leap" and 8 or 4)
+        end
+        if info.kind == "charge" then return facing > 0.5 end
+        return (def.anyFacing == true or facing > 0) and flat <= (info.range or RANGE) + 4
+    end
+
+    local function evade(h, now)
+        local e, info = h.evade, h.info
+        if now < e.at - LEAD then return end
+        local _, model = distance(h)
+        local root = myRoot()
+        if not model or not root or now > math.max(e.at, e.stop) + 0.05 then
+            h.evade = nil
+            return
+        end
+        local part = model:FindFirstChild("HumanoidRootPart")
+        local from, mine = part.Position, root.Position
+        if info.kind == "charge" then
+            local gap = math.sqrt((mine.X - from.X) ^ 2 + (mine.Z - from.Z) ^ 2) - (tonumber(info.def.width) or 6) / 2 - 3
+            local arrive = math.max(e.due, now) + math.max(gap, 0) / math.max(tonumber(info.def.speed) or 40, 1)
+            if arrive - now > LEAD then return end
+        end
+        h.evade = nil
+        if not Cfg.dodge or (isrbxactive and not isrbxactive()) then return end
+        if now < e.due then
+            block(h)
+            if h.t.play == 6 and fields(h.v.play).feinted == true then return end
+            if h.wf and h.wf == h.v.windupFrom and h.wf > 0 and h.v.windupUntil == 0 then return end
+        end
+        if threatened(info, from, part.CFrame.LookVector, mine) then tapDodge(now) end
+    end
+
     local function press(h, now, model)
         h.pressed = now
         h.hurt = hurtAt()
@@ -1394,9 +1509,9 @@ do
     local Pose = { seen = {}, due = {}, chars = {}, tried = -100, mapped = 0 }
 
     local function poseNodes(tbl)
-        local okh, hb = pcall(mr, "buffer", tbl, 0x20)
-        if not okh or type(hb) ~= "string" or #hb ~= 0x20 or string.byte(hb, 2) ~= 6 then return nil end
-        local lsz, np = string.byte(hb, 5), up("<I8", hb, 0x11)
+        local okh, hb = pcall(mr, "buffer", tbl, 0x30)
+        if not okh or type(hb) ~= "string" or #hb ~= 0x30 or string.byte(hb, TAG) ~= 6 then return nil end
+        local lsz, np = string.byte(hb, 5), up("<I8", hb, NODE)
         if lsz > 10 or np < 65536 then return nil end
         local size = 2 ^ lsz * 32
         local okn, nodes = pcall(mr, "buffer", np, size)
@@ -1582,6 +1697,7 @@ do
                 end
             end
             if not gone then
+                if h.evade and not pcall(evade, h, now) then h.evade = nil end
                 if h.due then
                     local d, model
                     if h.pressed == nil then
@@ -1630,7 +1746,7 @@ do
             rescan()
             return
         end
-        if active() and not Heap.busy and now - lastScan > 3 and now - (Shared.checkAt or 0) > 1 then
+        if (active() or Cfg.dodge) and not Heap.busy and now - lastScan > 3 and now - (Shared.checkAt or 0) > 1 then
             Shared.checkAt = now
             local known = {}
             for _, h in ipairs(Handles) do known[h.inst] = true end
@@ -1652,7 +1768,11 @@ do
     do
         local FILE = "gamesense/sao_combat.txt"
         local Lever = { nodes = {}, count = 0 }
-        local Groups = { ChaseAttack = { "range", "most", "back", "flee" }, Dodge = { "cooldown" } }
+        local Groups = {
+            ChaseAttack = { "range", "most", "back", "flee" }, Dodge = { "cooldown" },
+            HitSlow = { "duration" }, Block = { "walkSpeed" },
+        }
+        local TOTAL = 8
 
         local function holds(e)
             local okb, b = pcall(mr, "buffer", e.at, 32)
@@ -1685,38 +1805,46 @@ do
                 for o = 0, size - 32, 32 do
                     if up("<i4", b, o + 29) % 16 == 5 then
                         local key, kind = str(up("<I8", b, o + 17)), up("<i4", b, o + 13)
-                        if (key == "ChaseAttack" or key == "Dodge") and kind == 6 then
+                        if key and Groups[key] and kind == 6 then
                             hit[key] = up("<I8", b, o + 1)
+                        elseif key == "EndlagWalk" and kind == 3 then
+                            hit[key] = { at = np + o, key = up("<I8", b, o + 17), value = up("<d", b, o + 1) }
                         elseif key == "SkillGlobalCooldown" and kind == 3 then
                             hit[key] = true
                         end
                     end
                 end
-                if hit.ChaseAttack and hit.Dodge and hit.SkillGlobalCooldown then
+                if hit.ChaseAttack and hit.Dodge and hit.HitSlow and hit.Block and hit.EndlagWalk and hit.SkillGlobalCooldown then
                     root, slots = np, hit
                 end
             end)
             if not root then return end
             local old, fresh, lines, count = recall(), {}, { tostring(Job) }, 0
+            local function add(name, at, key, value)
+                local was = old[name]
+                local same = was and was.at == at and was.key == key
+                local e = { at = at, key = key, stock = same and was.stock or value }
+                if name == "Dodge.cooldown" and e.stock <= 0 then e.stock = 1.8 end
+                if name == "HitSlow.duration" and e.stock <= 0 then e.stock = 0.7 end
+                if name == "Block.walkSpeed" and e.stock == math.huge then e.stock = 7 end
+                if name == "EndlagWalk" and e.stock >= 1 then e.stock = 0.5 end
+                fresh[name] = e
+                count = count + 1
+                lines[#lines + 1] = string.format("%s %d %d %.17g", name, e.at, e.key, e.stock)
+            end
+            add("EndlagWalk", slots.EndlagWalk.at, slots.EndlagWalk.key, slots.EndlagWalk.value)
             for group, wanted in pairs(Groups) do
-                local okh, hb = pcall(mr, "buffer", slots[group], 0x20)
-                if not okh or type(hb) ~= "string" or #hb ~= 0x20 or string.byte(hb, 5) > 6 then return end
-                local np = up("<I8", hb, 0x11)
+                local okh, hb = pcall(mr, "buffer", slots[group], 0x30)
+                if not okh or type(hb) ~= "string" or #hb ~= 0x30 or string.byte(hb, 5) > 6 then return end
+                local np = up("<I8", hb, NODE)
                 for i = 0, 2 ^ string.byte(hb, 5) - 1 do
                     local key, vtt, b, kptr = node(np + i * 32)
                     if key and vtt == 3 and table.find(wanted, key) then
-                        local name = group .. "." .. key
-                        local was = old[name]
-                        local same = was and was.at == np + i * 32 and was.key == kptr
-                        local e = { at = np + i * 32, key = kptr, stock = same and was.stock or up("<d", b, 1) }
-                        if name == "Dodge.cooldown" and e.stock <= 0 then e.stock = 1.8 end
-                        fresh[name] = e
-                        count = count + 1
-                        lines[#lines + 1] = string.format("%s %d %d %.17g", name, e.at, e.key, e.stock)
+                        add(group .. "." .. key, np + i * 32, kptr, up("<d", b, 1))
                     end
                 end
             end
-            if count ~= 5 then return end
+            if count ~= TOTAL then return end
             if not pcall(writefile, FILE, table.concat(lines, "\n") .. "\n") then return end
             Lever.nodes, Lever.count = fresh, count
         end
@@ -1729,8 +1857,8 @@ do
             return true
         end
 
-        local function apply(slash, dash)
-            local good = Lever.count > 0
+        local function apply(slash, dash, walk)
+            local good = Lever.count == TOTAL
             for name, e in pairs(Lever.nodes) do
                 local want = e.stock
                 if slash then
@@ -1740,9 +1868,14 @@ do
                     if name == "ChaseAttack.flee" then want = -1000 end
                 end
                 if dash and name == "Dodge.cooldown" then want = 0 end
+                if walk then
+                    if name == "HitSlow.duration" then want = 0 end
+                    if name == "Block.walkSpeed" then want = math.huge end
+                    if name == "EndlagWalk" then want = 1 end
+                end
                 if not put(name, want) then good = false end
             end
-            return good and Lever.nodes["Dodge.cooldown"] ~= nil
+            return good
         end
 
         local function guarded(fn)
@@ -1756,15 +1889,15 @@ do
             Lever.nodes = recall()
             for _ in pairs(Lever.nodes) do Lever.count = Lever.count + 1 end
             while not Library.Unloaded do
-                local good = apply(Cfg.slash, Cfg.dash)
-                if not good and (Cfg.slash or Cfg.dash) and Shared.ready and not Heap.busy and clock() - tried > 5 then
+                local good = apply(Cfg.slash, Cfg.dash, Cfg.walk)
+                if not good and (Cfg.slash or Cfg.dash or Cfg.walk) and Shared.ready and not Heap.busy and clock() - tried > 5 then
                     tried = clock()
                     guarded(locateConfig)
-                    apply(Cfg.slash, Cfg.dash)
+                    apply(Cfg.slash, Cfg.dash, Cfg.walk)
                 end
                 task.wait(0.1)
             end
-            apply(false, false)
+            apply(false, false, false)
         end)
 
         local Boost = { tried = -100, timed = -100 }
@@ -1823,7 +1956,7 @@ do
 
         local function boxRead()
             local okb, b = pcall(mr, "buffer", Shared.boostBox - 16, 32)
-            if not okb or type(b) ~= "string" or #b ~= 32 or string.byte(b, 2) ~= 15 then return nil end
+            if not okb or type(b) ~= "string" or #b ~= 32 or string.byte(b, TAG) ~= 15 then return nil end
             local kind = up("<i4", b, 29)
             if kind == 0 then return 0 end
             if kind ~= 6 then return nil end
@@ -1852,7 +1985,7 @@ do
                         local f = string.find(data, pack, from, true)
                         if not f then break end
                         local o = f - 1
-                        if o % 40 == 16 and o + 16 <= #data and up("<i4", data, o + 13) == 6 and string.byte(data, o - 14) == 15 then
+                        if o % 40 == 16 and o + 16 <= #data and up("<i4", data, o + 13) == 6 and string.byte(data, o - 16 + TAG) == 15 then
                             found = base + o
                         end
                         from = f + 1
