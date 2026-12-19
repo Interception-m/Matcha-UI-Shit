@@ -45,6 +45,10 @@ do
     Parry:Toggle({ Name = "Auto dodge unblockables", Flag = "dodge_enabled", Callback = function(State)
         Cfg.dodge = State == true
     end })
+    Cfg.cancel = false
+    Parry:Toggle({ Name = "Auto feint", Flag = "cancel_enabled", Callback = function(State)
+        Cfg.cancel = State == true
+    end })
     Cfg.clash = false
     Parry:Toggle({ Name = "Auto clash", Flag = "clash_enabled", Callback = function(State)
         Cfg.clash = State == true
@@ -168,10 +172,17 @@ do
         end }):ColorPicker({ Flag = "esp_" .. Field .. "_color", Default = Default, Callback = function(Picked)
             if Picked then Cfg[Field .. "_color"] = Picked end
         end })
-        local seen = {}
-        for _, name in ipairs(Content) do seen[name] = true end
-        Shared.Listed[Field] = seen
-        Shared.Boxes[Field] = World:MultiBox({ Name = "", Flag = "esp_" .. Field .. "_filter", Content = Content, Callback = Sync })
+        if Content then
+            local seen = {}
+            for _, name in ipairs(Content) do seen[name] = true end
+            Shared.Listed[Field] = seen
+            Shared.Boxes[Field] = World:MultiBox({ Name = "", Flag = "esp_" .. Field .. "_filter", Content = Content, Callback = Sync })
+        end
+        Cfg[Field .. "_range"] = 170 / 0.28
+        World:Slider({
+            Name = Name .. " distance", Flag = "esp_" .. Field .. "_range_m", Min = 15, Max = 850, Default = 170, Decimal = 1, Ending = "m",
+            Callback = function(Value) Cfg[Field .. "_range"] = (tonumber(Value) or 170) / 0.28 end,
+        })
     end
 
     local Floors = {
@@ -197,8 +208,8 @@ do
         },
     }
     local Event = {
-        mobs = { "Snow Rabbit", "Drunk Ape", "Wandering Fir", "Present Mimic" },
-        elites = { "Nicholas the Renegade", "The Skull Reaper" },
+        mobs = { "Snow Rabbit", "Reindeer", "Evil Snowman", "Yeti", "Drunk Ape", "Wandering Fir", "Present Mimic" },
+        elites = { "Rednose", "Nicholas the Renegade", "The Skull Reaper" },
         zones = {},
     }
     Shared.MobName = {
@@ -226,6 +237,7 @@ do
             local n = string.match(c.Name, "^Floor(%d+)Parts$")
             if n then return tonumber(n) end
         end
+        if workspace:FindFirstChild("XmasParts") then return "event" end
         local zones = workspace:FindFirstChild("SpawnZones")
         local first = zones and zones:GetChildren()[1]
         return first and tonumber(string.match(first.Name, "^F(%d+) "))
@@ -234,8 +246,9 @@ do
     local Names = { mobs = {}, elites = {}, zones = {} }
     do
         local okf, number = pcall(floorNumber)
-        local here = okf and number and Floors[number]
-        local sources = here and { here, Event } or { Floors[1], Floors[2], Floors[3], Floors[4], Event }
+        Shared.floor = okf and number or nil
+        local here = okf and number and (number == "event" and Event or Floors[number])
+        local sources = here and (here == Event and { Event } or { here, Event }) or { Floors[1], Floors[2], Floors[3], Floors[4], Event }
         for field, list in pairs(Names) do
             local seen = {}
             for _, source in ipairs(sources) do
@@ -259,12 +272,10 @@ do
         "Veiled Lady", "Mistbell", "Moonleaf", "Webbloom", "Heartroot",
     })
     Pick("Spawn zones", "zones", Color3.fromRGB(170, 170, 170), Names.zones)
+    Pick("Presents", "presents", Color3.fromRGB(255, 215, 90))
+    Pick("Lost villager", "lost", Color3.fromRGB(255, 160, 200))
+    Pick("Quest NPCs", "quests", Color3.fromRGB(255, 225, 120))
 
-    Cfg.espRange = 170 / 0.28
-    Options:Slider({
-        Name = "Max distance", Flag = "esp_range_m", Min = 15, Max = 850, Default = 170, Decimal = 1, Ending = "m",
-        Callback = function(Value) Cfg.espRange = (tonumber(Value) or 170) / 0.28 end,
-    })
     Cfg.espDistance = true
     Options:Toggle({ Name = "Show distance", Flag = "esp_distance", Default = true, Callback = function(State)
         Cfg.espDistance = State == true
@@ -272,6 +283,10 @@ do
     Cfg.espHealth = true
     Options:Toggle({ Name = "Show mob health", Flag = "esp_health", Default = true, Callback = function(State)
         Cfg.espHealth = State == true
+    end })
+    Cfg.hatOnly = false
+    Options:Toggle({ Name = "Only Christmas hat mobs", Flag = "esp_hat_only", Callback = function(State)
+        Cfg.hatOnly = State == true
     end })
 end
 
@@ -422,6 +437,8 @@ do
                     base = level and (tostring(name) .. " Lv" .. tostring(level)) or tostring(name),
                     most = h:GetAttribute("MaxHealth"),
                     addr = h.Address,
+                    hat = h:GetAttribute("SantaHat") == true,
+                    level = type(level) == "number" and level or 1,
                 }
                 Static[id] = st
             end
@@ -442,6 +459,9 @@ do
             handles = f and f:GetChildren() or {}
         end
         learnMobs(handles)
+        local mine = Cfg.hatOnly and lp:GetAttribute("Level")
+        if type(mine) ~= "number" then mine = 1 end
+        local top = ({ 15, 30 })[Shared.floor]
         local old = {}
         for _, m in ipairs(Mobs) do old[m.id] = m end
         for _, h in ipairs(handles) do
@@ -461,10 +481,47 @@ do
                 end
                 local text = st.base .. (m.hp or "")
                 if m.text ~= text then m.text = text m.dn = nil end
-                if (st.elite and Cfg.elites) or (not st.elite and Cfg.mobs) then list[#list + 1] = m end
+                local worn = true
+                if Cfg.hatOnly then
+                    if type(Shared.floor) == "number" then
+                        worn = st.hat and (top == nil or mine <= top)
+                    else
+                        worn = st.hat and mine - 10 <= st.level
+                    end
+                end
+                if worn and ((st.elite and Cfg.elites) or (not st.elite and Cfg.mobs)) then list[#list + 1] = m end
             end
         end
         Mobs = list
+    end
+
+    local function legPos(leg)
+        if type(leg) ~= "string" then return nil end
+        local body = string.match(leg, '^{"[ap]":%[([^%]]+)')
+        if not body then return nil end
+        local n = {}
+        for v in string.gmatch(body, "[^,]+") do n[#n + 1] = tonumber(v) end
+        if #body + 7 >= #leg then n[#n] = nil end
+        for _ = 1, #n % 3 do n[#n] = nil end
+        if #n < 3 or not (n[1] and n[2] and n[3]) then return nil end
+        local x, y, z = n[1], n[2], n[3]
+        local speed = tonumber(string.match(leg, '"s":([%-%d%.e]+)'))
+        local from = tonumber(string.match(leg, '"t":([%-%d%.e]+)'))
+        if #n >= 6 and speed and from then
+            local left = math.max(os.time() - from, 0) * speed
+            for i = 4, #n - 2, 3 do
+                local dx, dy, dz = n[i] - x, n[i + 1] - y, n[i + 2] - z
+                local len = math.sqrt(dx * dx + dy * dy + dz * dz)
+                if left < len and len > 0 then
+                    local f = left / len
+                    x, y, z = x + dx * f, y + dy * f, z + dz * f
+                    break
+                end
+                left = left - len
+                x, y, z = n[i], n[i + 1], n[i + 2]
+            end
+        end
+        return Vector3.new(x, y + 3, z)
     end
 
     local function scanWorld()
@@ -480,6 +537,50 @@ do
             end
             return name, key
         end)
+        if Cfg.presents then
+            local fx = workspace:FindFirstChild("ClientFX")
+            for _, c in ipairs(fx and fx:GetChildren() or {}) do
+                if c.Name == "SleighPresent" then
+                    local box = c:FindFirstChild("Box")
+                    local p = box and box.Position
+                    if p then list[#list + 1] = { p = p, text = "Present", field = "presents", key = "Present" } end
+                end
+            end
+        end
+        if Cfg.lost then
+            local folk = workspace:FindFirstChild("ClientVillagers")
+            local lady = (folk and folk:FindFirstChild("MyujenHanne")) or workspace:FindFirstChild("MyujenHanne")
+            local part = lady and (lady:FindFirstChild("HumanoidRootPart") or lady:FindFirstChild("Head"))
+            local p = part and part.Position
+            if p then list[#list + 1] = { p = p, text = "Lost villager", field = "lost", key = "Lost villager" } end
+        end
+        if Cfg.quests and Shared.QuestMarks then
+            local folk = workspace:FindFirstChild("ClientVillagers")
+            local rs = game:GetService("ReplicatedStorage")
+            local towns = rs and rs:FindFirstChild("Villagers")
+            local present = {}
+            for _, town in ipairs(towns and towns:GetChildren() or {}) do
+                if town.ClassName == "Folder" then
+                    for _, c in ipairs(town:GetChildren()) do present[c.Name] = c end
+                end
+            end
+            for _, c in ipairs(folk and folk:GetChildren() or {}) do
+                if not present[c.Name] then present[c.Name] = c end
+            end
+            local okq, marks = pcall(Shared.QuestMarks, present)
+            if okq and type(marks) == "table" then
+                for npc, text in pairs(marks) do
+                    local model = folk and folk:FindFirstChild(npc)
+                    local part = model and (model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head"))
+                    local p = part and part.Position
+                    if not p and present[npc].ClassName == "Configuration" then
+                        local okl, at = pcall(legPos, present[npc]:GetAttribute("Leg"))
+                        if okl then p = at end
+                    end
+                    if p then list[#list + 1] = { p = p, text = text, field = "quests", key = text } end
+                end
+            end
+        end
         Items = list
     end
 
@@ -656,13 +757,13 @@ do
         local c = lp.Character
         local root = c and c:FindFirstChild("HumanoidRootPart")
         local me = root and root.Position
-        local range = math.min(Cfg.espRange + 40, 300)
         local list, far = {}, {}
         local t0 = clock()
         for _, n in ipairs(NodeAll) do
             if Cfg[n.field] then
                 if me then
                     local dx, dz = n.p.X - me.X, n.p.Z - me.Z
+                    local range = math.min((Cfg[n.field .. "_range"] or 600) + 40, 300)
                     if dx * dx + dz * dz < range * range then
                         n.gone = n.inst:GetAttribute("Depleted") == true
                         t0 = slice(t0)
@@ -724,15 +825,18 @@ do
         if not root then finish() return end
         local me = root.Position
         local mx, my, mz = me.X, me.Y, me.Z
-        local range = Cfg.espRange
-        local far = range * range
+        local reach = {}
+        for _, field in ipairs({ "mobs", "elites", "ores", "herbs", "zones", "presents", "lost", "quests" }) do
+            local range = Cfg[field .. "_range"] or 600
+            reach[field] = range * range
+        end
         local showDist = Cfg.espDistance
         for _, list in ipairs({ Items, Nodes }) do
             for _, it in ipairs(list) do
                 local p = it.p
                 local dx, dy, dz = p.X - mx, p.Y - my, p.Z - mz
                 local d2 = dx * dx + dy * dy + dz * dz
-                if d2 <= far and Cfg[it.field] and pass(it) then
+                if Cfg[it.field] and d2 <= (reach[it.field] or 360000) and pass(it) then
                     local s, on = W2S(p)
                     if on then put(shown(it, d2, showDist), colorOf(it.field), floor(s.X), floor(s.Y)) end
                 end
@@ -744,7 +848,7 @@ do
             if x then
                 local dx, dy, dz = x - mx, y - my, z - mz
                 local d2 = dx * dx + dy * dy + dz * dz
-                if d2 <= far and Cfg[m.field] and pass(m) then
+                if Cfg[m.field] and d2 <= (reach[m.field] or 360000) and pass(m) then
                     near[m.id] = true
                     if d2 < 62500 then
                         local nx, ny, nz = whereIs(m)
@@ -1111,6 +1215,126 @@ do
         return done, keys
     end
 
+    local Quest = { tried = -100 }
+
+    local function holds(nodes, pack)
+        local at = 1
+        while true do
+            local f = string.find(nodes, pack, at, true)
+            if not f then return nil end
+            if (f - 1) % 32 == 16 then return f end
+            at = f + 1
+        end
+    end
+
+    local function questLocate()
+        local want = { contracts = {}, TheSecondFloor = {} }
+        local state, defs
+        local done = walkTables(function(tbl, lsz, np)
+            if lsz < 2 or lsz > 12 or (state and defs) then return end
+            if state and lsz < 6 then return end
+            if defs and lsz > 6 then return end
+            local count = 2 ^ lsz
+            local okn, nodes = pcall(mr, "buffer", np, count * 32)
+            if not okn or type(nodes) ~= "string" or #nodes ~= count * 32 then return end
+            if not state and lsz <= 6 then
+                for _, pack in ipairs(want.contracts) do
+                    if holds(nodes, pack) then
+                        local _, kinds = fields(tbl)
+                        if kinds.quests == 6 and kinds.contracts == 6 and kinds.dailies == 6 then state = tbl end
+                    end
+                end
+            end
+            if not defs and lsz >= 6 then
+                for _, pack in ipairs(want.TheSecondFloor) do
+                    local f = holds(nodes, pack)
+                    if f then
+                        local _, kinds = fields(up("<I8", nodes, f - 16))
+                        if kinds.objectives == 6 then defs = nodes end
+                    end
+                end
+            end
+        end, function(base, data)
+            for text, keys in pairs(want) do
+                local at = 1
+                while true do
+                    local f = string.find(data, text, at, true)
+                    if not f then break end
+                    local o = f - 1 - 0x18
+                    if o >= 0 and o % 40 == 0 and string.byte(data, o + TAG) == 5 and up("<i4", data, o + 0x15) == #text then
+                        keys[#keys + 1] = string.pack("<I8", base + o)
+                    end
+                    at = f + 1
+                end
+            end
+        end)
+        if not done or not state or not defs then return end
+        local by, t0 = {}, clock()
+        for o = 0, #defs - 32, 32 do
+            if up("<i4", defs, o + 13) == 6 and up("<i4", defs, o + 29) % 16 == 5 then
+                local f = fields(up("<I8", defs, o + 1))
+                if type(f.giver) == "string" and type(f.id) == "string" then
+                    local l = by[f.giver]
+                    if not l then
+                        l = {}
+                        by[f.giver] = l
+                    end
+                    l[#l + 1] = { id = f.id, name = type(f.name) == "string" and f.name or f.id, level = tonumber(f.minLevel) or 1 }
+                end
+                if clock() - t0 > 0.003 then
+                    task.wait(1 / 240)
+                    t0 = clock()
+                end
+            end
+        end
+        Quest.by, Quest.state = by, state
+    end
+
+    Shared.QuestMarks = function(present)
+        local now = clock()
+        if not (Quest.state and Quest.by) then
+            if now - Quest.tried < 10 then return {} end
+            Quest.tried = now
+            questLocate()
+            if not (Quest.state and Quest.by) then return {} end
+        end
+        local st, kinds = fields(Quest.state)
+        if kinds.quests ~= 6 then
+            Quest.state = nil
+            return {}
+        end
+        local okh, hb = pcall(mr, "buffer", st.quests, 0x30)
+        if not okh or type(hb) ~= "string" or #hb < 0x30 then return {} end
+        local lsz, np = hb:byte(5), up("<I8", hb, NODE)
+        if lsz > 12 or np < 65536 then return {} end
+        local okn, nodes = pcall(mr, "buffer", np, 2 ^ lsz * 32)
+        if not okn or type(nodes) ~= "string" or #nodes ~= 2 ^ lsz * 32 then return {} end
+        local wanted = {}
+        for npc in pairs(present) do
+            for _, q in ipairs(Quest.by[npc] or {}) do wanted[q.id] = { npc, q } end
+        end
+        local level = lp:GetAttribute("Level")
+        if type(level) ~= "number" then level = 1 end
+        local marks, ready = {}, {}
+        for o = 0, #nodes - 32, 32 do
+            local kptr = up("<I8", nodes, o + 17)
+            if up("<i4", nodes, o + 13) == 6 and up("<i4", nodes, o + 29) % 16 == 5 and kptr > 65536 then
+                local key = str(kptr)
+                local w = key and wanted[key]
+                if w then
+                    local f = fields(up("<I8", nodes, o + 1))
+                    if f.state == "ready" then
+                        marks[w[1]] = "Turn in: " .. w[2].name
+                        ready[w[1]] = true
+                    elseif f.state == "available" and level >= w[2].level and not ready[w[1]] and not marks[w[1]] then
+                        marks[w[1]] = "Quest: " .. w[2].name
+                    end
+                end
+            end
+        end
+        return marks
+    end
+
     local function fastScan()
         local packs
         if Heap.key then
@@ -1291,6 +1515,7 @@ do
         local binds = lp:GetAttribute("Keybinds")
         Cfg.key = bound(binds, "Block", 0x46)
         Cfg.dodgeKey = bound(binds, "Dodge", 0x51)
+        Cfg.heavyKey = bound(binds, "Heavy", 0x52)
     end
 
     local function mapModels()
@@ -1363,6 +1588,11 @@ do
         if wf ~= h.wf and wu > wf then
             span = wu - wf
             h.wf = wf
+            local gap = now - wf
+            if gap > -1 then
+                Shared.windSeen = (Shared.windSeen or 0) + 1
+                if not Shared.windGap or gap < Shared.windGap then Shared.windGap = gap end
+            end
         elseif t.play == 6 then
             local p, pt = fields(v.play)
             if pt.knots == 6 and pt.clip == 6 then
@@ -1382,12 +1612,14 @@ do
             end
         end
         if not span or span < 0.05 or span > 8 then
+            h.info = info
             h.due = nil
             return
         end
         h.due = now + span
         h.info = info
         h.pressed = nil
+        h.asked, h.cancel = nil, nil
         h.judge = nil
         local ranged = info.kind == "aoe" or info.kind == "leap"
         if Evadable[info.kind] and not info.feint and (ranged or info.tell ~= "normal") and (tonumber(info.def.damage) or 0) > 0 then
@@ -1400,31 +1632,85 @@ do
         end
     end
 
-    local Pad, LEAD, RANGE = 4, 0.12, 16
+    local Pad, LEAD, RANGE = 4, 0.145, 16
+    local pingAt = 0
 
     local function hurtAt()
         local c = lp.Character
         return c and c:GetAttribute("LastHurtAt")
     end
 
-    local function tapBlock()
+    local function busyFor(now)
+        local off = Shared.clockOffset
+        if Shared.windGap and (not off or Shared.windGap < off) then off = Shared.windGap end
+        if not off then off = Shared.freeGap end
+        local free = lp:GetAttribute("ActionFreeAt")
+        if not off or type(free) ~= "number" or free > 900000000 then return 0 end
+        return free - (now - off)
+    end
+
+    local function canCancel(now)
+        local why
+        if not Cfg.cancel then
+            why = "off"
+        elseif not Shared.clockOffset and not Shared.windGap and not Shared.freeGap then
+            why = "clock"
+        elseif now < (Shared.cancelAt or 0) then
+            why = "cooldown"
+        elseif now < (Shared.dodgeAt or 0) + 0.3 or now - (Shared.dashSeen or -10) < 0.6 then
+            why = "dashed"
+        elseif busyFor(now) < 0.25 then
+            why = "free"
+        end
+        return why == nil
+    end
+
+    local function tapCancel(now)
+        Shared.cancelAt = now + 1.05
+        keypress(Cfg.heavyKey or 0x52)
+        task.wait(0.02)
+        keyrelease(Cfg.heavyKey or 0x52)
+    end
+
+    local function tapBlock(now, limit, cancel)
+        local busy = limit and busyFor(now) or 0
         task.spawn(function()
+            if cancel then
+                tapCancel(now)
+                task.wait(0.015)
+                busy = 0
+            end
             keypress(Cfg.key)
+            if busy > 0.02 then
+                repeat
+                    task.wait(1 / 60)
+                    local t = clock()
+                until t >= limit or busyFor(t) <= -0.03
+            end
             task.wait(0.05)
             keyrelease(Cfg.key)
         end)
+        return busy
     end
 
-    local function tapDodge(now)
+    local function tapDodge(now, limit)
         if now < (Shared.dodgeAt or 0) then return end
         Shared.dodgeAt = now + 0.3
+        local c = lp.Character
+        local was = c and c:GetAttribute("DashedAt")
         task.spawn(function()
-            for _ = 1, 3 do
+            local taps = 0
+            repeat
                 keypress(Cfg.dodgeKey)
-                task.wait(0.025)
+                task.wait(limit and 0.008 or 0.025)
                 keyrelease(Cfg.dodgeKey)
-                task.wait(0.015)
-            end
+                task.wait(limit and 0.008 or 0.015)
+                taps = taps + 1
+                local done = taps >= 3
+                if limit then
+                    done = clock() >= limit or (c and c:GetAttribute("DashedAt")) ~= was
+                end
+            until done
         end)
     end
 
@@ -1473,7 +1759,45 @@ do
 
     local function evade(h, now)
         local e, info = h.evade, h.info
-        if now < e.at - LEAD then return end
+        if not e.asked and now >= e.at - LEAD - 0.22 and info.kind ~= "charge" then
+            e.asked = true
+            if Cfg.dodge and Cfg.cancel and not (isrbxactive and not isrbxactive()) then
+                local _, foe = distance(h)
+                local me = myRoot()
+                local at = foe and foe:FindFirstChild("HumanoidRootPart")
+                if me and at and threatened(info, at.Position, at.CFrame.LookVector, me.Position) then
+                    local feint = canCancel(now)
+                    if feint then
+                        e.cancelled = true
+                        e.early = now + 0.12
+                    end
+                    local c = lp.Character
+                    local was = c and c:GetAttribute("DashedAt")
+                    local stop = e.at + 0.08
+                    task.spawn(function()
+                        if feint then
+                            tapCancel(now)
+                            task.wait(0.015)
+                        end
+                        keypress(Cfg.key)
+                        repeat
+                            task.wait(1 / 60)
+                            local t = clock()
+                            if not feint and t < e.at - LEAD and busyFor(t) >= 0.25 and canCancel(t) then
+                                feint = true
+                                e.cancelled = true
+                                keyrelease(Cfg.key)
+                                tapCancel(t)
+                                task.wait(0.015)
+                                keypress(Cfg.key)
+                            end
+                        until clock() >= stop or (c and c:GetAttribute("DashedAt")) ~= was
+                        keyrelease(Cfg.key)
+                    end)
+                end
+            end
+        end
+        if now < (e.early or e.at - LEAD) then return end
         local _, model = distance(h)
         local root = myRoot()
         if not model or not root or now > math.max(e.at, e.stop) + 0.05 then
@@ -1488,22 +1812,28 @@ do
             if arrive - now > LEAD then return end
         end
         h.evade = nil
-        if not Cfg.dodge or (isrbxactive and not isrbxactive()) then return end
-        if now < e.due then
+        local why = "press"
+        if not Cfg.dodge or (isrbxactive and not isrbxactive()) then
+            why = "off"
+        elseif now < e.due then
             block(h)
-            if h.t.play == 6 and fields(h.v.play).feinted == true then return end
-            if h.wf and h.wf == h.v.windupFrom and h.wf > 0 and h.v.windupUntil == 0 then return end
+            if h.t.play == 6 and fields(h.v.play).feinted == true then why = "faked" end
+            if h.wf and h.wf == h.v.windupFrom and h.wf > 0 and h.v.windupUntil == 0 then why = "cancelled" end
         end
-        if threatened(info, from, part.CFrame.LookVector, mine) then tapDodge(now) end
+        local hit = threatened(info, from, part.CFrame.LookVector, mine)
+        if why == "press" and not hit then why = "safe" end
+        if why == "press" and now < (Shared.dodgeAt or 0) then why = "repeat" end
+        if why == "press" then tapDodge(now, (e.cancelled or busyFor(now) > 0.03) and e.at + 0.05 or nil) end
     end
 
-    local function press(h, now, model)
+    local function press(h, now, model, cancel)
         h.pressed = now
         h.hurt = hurtAt()
         h.stun = model and model:GetAttribute("StunnedUntil")
         h.judge = h.due + 0.6
         cooldownUntil = now + 1.2
-        tapBlock()
+        Shared.pressDue, Shared.pressHurt = h.due, h.hurt
+        h.busy = tapBlock(now, h.due + 0.25, cancel)
     end
 
     local Pose = { seen = {}, due = {}, chars = {}, tried = -100, mapped = 0 }
@@ -1673,6 +2003,43 @@ do
 
     local function step()
         local now = clock()
+        if now >= pingAt then
+            pingAt = now + 0.15
+            local okp, ping = pcall(GetPingValue)
+            if okp and type(ping) == "number" and ping > 0 then
+                LEAD = math.min(math.max(0.08 + ping / 1000, 0.1), 0.4)
+            end
+            if Cfg.cancel then
+                local c = lp.Character
+                local dashed = c and c:GetAttribute("DashedAt")
+                if dashed ~= Shared.dashWas then
+                    if Shared.dashWas ~= nil then Shared.dashSeen = now end
+                    Shared.dashWas = dashed
+                end
+            end
+        end
+        if Cfg.cancel and not Shared.clockOffset then
+            local free = lp:GetAttribute("ActionFreeAt")
+            local was = Shared.freeWas
+            if type(free) == "number" and free ~= was then
+                Shared.freeWas = free
+                if was and was < 900000000 and free < 900000000 and free > was then
+                    local list = Shared.freeList or {}
+                    Shared.freeList = list
+                    local gap = now - was
+                    for _, other in ipairs(list) do
+                        if math.abs(other - gap) < 0.02 then
+                            local low = math.min(other, gap)
+                            if not Shared.freeGap or low < Shared.freeGap then
+                                Shared.freeGap = low
+                            end
+                        end
+                    end
+                    if #list >= 40 then table.remove(list, 1) end
+                    list[#list + 1] = gap
+                end
+            end
+        end
         local okc, busy = pcall(clashStep, now)
         Shared.inClash = okc and busy == true
         if Shared.inClash then return end
@@ -1701,28 +2068,41 @@ do
                 if h.due then
                     local d, model
                     if h.pressed == nil then
-                        if now >= h.due - LEAD then
+                        if not h.asked and now >= h.due - LEAD - 0.05 then
+                            h.asked = true
+                            h.cancel = canCancel(now)
+                        end
+                        if h.cancel or now >= h.due - LEAD then
                             d, model = distance(h)
                             local info = h.info
                             local c = lp.Character
+                            local why = "press"
                             if not active() then
                                 h.pressed = false
+                                why = "off"
                             elseif not d or d > (info.range and info.range + Pad or RANGE) then
                                 h.pressed = false
+                                why = "far"
                                 if d and info.range and d < info.range + 20 then
                                     h.far = d
                                     h.hurt = hurtAt()
                                 end
                             elseif info.feint or info.tell ~= "normal" then
                                 h.pressed = false
+                                why = info.feint and "feint" or info.tell
                             elseif info.kind ~= "melee" and info.kind ~= "charge" and info.kind ~= "?" then
                                 h.pressed = false
-                            elseif now < cooldownUntil or (isrbxactive and not isrbxactive()) then
+                                why = "kind"
+                            elseif (now < cooldownUntil and not (Shared.pressDue and now >= Shared.pressDue + 0.1 and hurtAt() == Shared.pressHurt)) or (isrbxactive and not isrbxactive()) then
                                 h.pressed = false
+                                why = now < cooldownUntil and "cooldown" or "unfocused"
                             elseif c and c:GetAttribute("Sheathed") == true then
                                 h.pressed = false
+                                why = "sheathed"
                             else
-                                press(h, now, model)
+                                if not h.cancel and busyFor(now) >= 0.25 then h.cancel = canCancel(now) end
+                                if h.cancel then why = "cancel" end
+                                press(h, now, model, h.cancel)
                             end
                         end
                     elseif h.pressed and h.judge and now >= h.judge then
@@ -2070,6 +2450,10 @@ do
                     pcall(boostStep, clock())
                     task.wait(1 / 240)
                 else
+                    if Cfg.cancel and not Shared.clockOffset and Shared.ready and not Heap.busy and clock() - Boost.timed > 4 then
+                        Boost.timed = clock()
+                        guarded(calibrate)
+                    end
                     task.wait(0.25)
                 end
             end
