@@ -1,0 +1,1480 @@
+local ok, Library = pcall(function()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/Interception-m/Matcha-UI-Shit/refs/heads/main/gamesense_lib.lua"))()
+    return _G.Library
+end)
+if not ok or type(Library) ~= "table" then
+    warn("gamesense_lib.lua failed to load: " .. tostring(Library))
+    return
+end
+if type(Library.Windows) == "table" and #Library.Windows > 0 then
+    pcall(function() Library:Unload() end)
+    Library.Windows = {}
+    Library.Keybinds = {}
+    Library.Flags = {}
+    local Stale = Library.Indicators
+    if type(Stale) == "table" then
+        for i = #Stale, 1, -1 do Stale[i] = nil end
+    end
+end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer
+local clock = os.clock
+local floor = math.floor
+
+local ALWAYS = "Always on"
+local WHITE, BLACK = Color3.fromRGB(255, 255, 255), Color3.fromRGB(0, 0, 0)
+local RED = Color3.fromRGB(255, 80, 80)
+local FONT = (Drawing.Fonts and Drawing.Fonts.UI) or 0
+
+local CFG = {
+    pool = 24,
+    maxDistance = 5000,
+    linkFile = "aftermath_link.txt",
+}
+
+local BONES = {
+    { "Head", "UpperTorso" }, { "UpperTorso", "LowerTorso" },
+    { "UpperTorso", "LeftUpperArm" }, { "LeftUpperArm", "LeftLowerArm" }, { "LeftLowerArm", "LeftHand" },
+    { "UpperTorso", "RightUpperArm" }, { "RightUpperArm", "RightLowerArm" }, { "RightLowerArm", "RightHand" },
+    { "LowerTorso", "LeftUpperLeg" }, { "LeftUpperLeg", "LeftLowerLeg" }, { "LeftLowerLeg", "LeftFoot" },
+    { "LowerTorso", "RightUpperLeg" }, { "RightUpperLeg", "RightLowerLeg" }, { "RightLowerLeg", "RightFoot" },
+}
+local PARTS = { "Head", "UpperTorso", "LowerTorso", "LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot" }
+local INDEX = {}
+for i = 1, #PARTS do INDEX[PARTS[i]] = i end
+local BA, BB = {}, {}
+for i = 1, #BONES do BA[i], BB[i] = INDEX[BONES[i][1]], INDEX[BONES[i][2]] end
+local FOOT = { [INDEX.LeftFoot] = true, [INDEX.RightFoot] = true }
+
+local State = { running = true, targets = {}, cam = nil, mineName = nil }
+local Link = { tbl = nil, map = {}, tries = 0, keys = {}, unknown = {}, stale = false }
+local Cfg = {}
+local Rigs = {}
+local Info = {}
+local ById = {}
+local Slots = {}
+local UI = {}
+local API = { state = State, link = Link, cfg = Cfg }
+_G.AftermathESP = API
+
+local function Unpack(Value)
+    local R = Value % 256
+    local G = floor(Value / 256) % 256
+    local B = floor(Value / 65536) % 256
+    local A = floor(Value / 16777216) % 256
+    return Color3.fromRGB(R, G, B), 1 - A / 255
+end
+
+local function Box(Tab, Name, Column, ColumnSpan, Row, RowSpan)
+    return Tab:Section({ Name = Name, Grid = { Column, ColumnSpan, Row, RowSpan }, Movable = false, Resizable = false })
+end
+
+Library.UI.Name = "gamesneeze"
+Library.UI.NameSplit = 4
+Library.UI.WatermarkClock = false
+Library.ConfigFolder = "gamesense/AftermathConfigs"
+pcall(function()
+    if not isfolder(Library.ConfigFolder) then makefolder(Library.ConfigFolder) end
+end)
+
+local Window = Library:Window({ CloseBind = Enum.KeyCode.Insert })
+local Visuals = Window:CreateTab({ Icon = "visuals", Name = "VISUALS" })
+local Misc = Window:CreateTab({ Icon = "misc", Name = "SETTINGS" })
+Window:SetTab(1)
+
+do
+    local Section = Box(Visuals, "Player ESP", 0, 12, 0, 24)
+    local Other = Box(Visuals, "Other", 12, 12, 0, 24)
+
+    local function Check(Owner, Name, Flag, Field, Default, ColorFlag, Value)
+        Cfg[Field] = Default == true
+        local Toggle = Owner:Toggle({ Name = Name, Flag = Flag, Default = Default == true, Callback = function(On)
+            Cfg[Field] = On == true
+        end })
+        if ColorFlag then
+            local Color, Alpha = Unpack(Value)
+            Cfg[Field .. "_color"] = Color
+            Cfg[Field .. "_alpha"] = 1 - Alpha
+            Toggle:ColorPicker({ Flag = ColorFlag, Default = Color, Alpha = Alpha, ShowAlpha = true, Callback = function(Picked, Transparency)
+                if Picked then Cfg[Field .. "_color"] = Picked end
+                Cfg[Field .. "_alpha"] = 1 - (tonumber(Transparency) or 0)
+            end })
+        end
+        return Toggle
+    end
+
+    UI.Key = Section:Label({ Message = "Activation type" }):Keybind({ Flag = "esp_activation", Mode = ALWAYS, Default = "LeftShift" })
+    Check(Section, "Teammates", "esp_teammates", "team", false)
+    Check(Section, "Bots", "esp_bots", "bots", true)
+    Cfg.box_corners = false
+    Check(Section, "Bounding box", "esp_bounding_box", "box", true, "esp_box_color", 0x82FFFFFF):Tie(
+        Section:Dropdown({
+            Name = "", Flag = "esp_box_style", Content = { "Full", "Corners" }, Default = "Full",
+            Callback = function(Value)
+                Cfg.box_corners = Value == "Corners"
+            end,
+        })
+    )
+    Check(Section, "Name", "esp_name", "name", true, "esp_name_color", 0xC8FFFFFF)
+    Check(Section, "Team id", "esp_team_id", "teamid", true)
+    Check(Section, "Flags", "esp_flags", "flags", true)
+    Check(Section, "Weapon text", "esp_weapon_text", "weapon", true)
+    Check(Section, "Distance", "esp_distance", "distance", true)
+    Check(Section, "Skeleton", "esp_skeleton", "skeleton", true, "esp_skeleton_color", 0xFFAAFFFF)
+
+    Cfg.range = CFG.maxDistance / 0.28
+    Section:Slider({ Name = "Max distance", Flag = "esp_max_distance_m", Min = 25, Max = 5000, Default = CFG.maxDistance, Decimal = 1, Ending = "m", Callback = function(v)
+        local n = tonumber(v)
+        if n then Cfg.range = math.clamp(floor(n + 0.5), 25, 5000) / 0.28 end
+    end })
+
+    Check(Other, "Graves", "esp_graves", "graves", false, "esp_graves_color", 0xDCFFB4C8)
+    local LootToggle = Check(Other, "Loot", "esp_loot", "loot", false, "esp_loot_color", 0xDC78DCFF)
+    local LootBox = Other:MultiBox({
+        Name = "", Flag = "esp_loot_filter",
+        Content = { "Guns", "Ammo", "Attachments", "Melee", "Throwables", "Medical", "Food and drink", "Backpacks", "Armor and clothing", "Crafting", "Other" },
+        Callback = function(List)
+            local set, any = {}, false
+            if type(List) == "table" then
+                for _, name in pairs(List) do
+                    set[name] = true
+                    any = true
+                end
+            end
+            Cfg.lootSet = any and set or nil
+        end,
+    })
+    if LootToggle.Tie then pcall(function() LootToggle:Tie(LootBox) end) end
+    Cfg.lootRange = 150 / 0.28
+    Other:Slider({ Name = "Loot distance", Flag = "esp_loot_distance_m", Min = 10, Max = 500, Default = 150, Decimal = 1, Ending = "m", Callback = function(v)
+        local n = tonumber(v)
+        if n then Cfg.lootRange = math.clamp(n, 10, 500) / 0.28 end
+    end })
+end
+
+do
+    local Settings = Box(Misc, "Settings", 12, 12, 0, 24)
+    Settings:Label({ Message = "Menu key" }):Keybind({
+        Flag = "settings_menu_key", Default = 0x2D, UseMode = false,
+        Callback = function(Value) Library.UI.CloseBind = Value end,
+    })
+    Settings:Label({ Message = "Menu color" }):ColorPicker({
+        Flag = "settings_menu_color", Default = Library.Theme.Default.Accent,
+        Callback = function(Color) Library:UpdateColor("Accent", Color) end,
+    })
+    Settings:Toggle({ Name = "Watermark", Flag = "settings_watermark", Default = true, Callback = function(On)
+        Library:ToggleWatermark(On)
+    end })
+
+    local Presets = Box(Misc, "Presets", 0, 12, 0, 24)
+    if Presets.ConfigPanel then
+        Presets:ConfigPanel({ Flag = "config" })
+    else
+        Presets:Label({ Message = "Update gamesense_lib for presets" })
+    end
+end
+
+Library:Init()
+
+local P = { x = 0, y = 0 }
+
+local function vis(d, v)
+    if d.vis ~= v then
+        d.vis = v
+        d.o.Visible = v
+    end
+end
+local function rect(d, x, y, w, h)
+    if d.x ~= x or d.y ~= y then
+        d.x, d.y = x, y
+        P.x, P.y = x, y
+        d.o.Position = P
+    end
+    if d.w ~= w or d.h ~= h then
+        d.w, d.h = w, h
+        P.x, P.y = w, h
+        d.o.Size = P
+    end
+end
+local function pos(d, x, y)
+    if d.x ~= x or d.y ~= y then
+        d.x, d.y = x, y
+        P.x, P.y = x, y
+        d.o.Position = P
+    end
+end
+local function col(d, c)
+    if d.c ~= c then
+        d.c = c
+        d.o.Color = c
+    end
+end
+local function alp(d, a)
+    if d.a ~= a then
+        d.a = a
+        d.o.Transparency = a
+    end
+end
+local function txt(d, s)
+    if d.s ~= s then
+        d.s = s
+        d.o.Text = s
+    end
+end
+local function seg(d, x1, y1, x2, y2)
+    if d.x ~= x1 or d.y ~= y1 then
+        d.x, d.y = x1, y1
+        P.x, P.y = x1, y1
+        d.o.From = P
+    end
+    if d.w ~= x2 or d.h ~= y2 then
+        d.w, d.h = x2, y2
+        P.x, P.y = x2, y2
+        d.o.To = P
+    end
+end
+
+local function square(filled, color)
+    local o = Drawing.new("Square")
+    o.Visible = false
+    o.Filled = filled
+    o.Thickness = 1
+    o.Color = color
+    return { o = o, vis = false, c = color }
+end
+local function text(size, center)
+    local o = Drawing.new("Text")
+    o.Visible = false
+    o.Size = size
+    o.Center = center
+    o.Outline = true
+    o.Font = FONT
+    o.Color = WHITE
+    return { o = o, vis = false, c = WHITE }
+end
+local function line()
+    local o = Drawing.new("Line")
+    o.Visible = false
+    o.Thickness = 1
+    o.Color = WHITE
+    return { o = o, vis = false, c = WHITE }
+end
+
+for i = 1, CFG.pool do
+    local s = { all = {}, cb = {}, cf = {}, fl = {}, bone = {}, px = {}, py = {}, pok = {}, on = false }
+    local function keep(d)
+        s.all[#s.all + 1] = d
+        return d
+    end
+    s.boxO = keep(square(false, BLACK))
+    s.boxI = keep(square(false, BLACK))
+    s.box = keep(square(false, WHITE))
+    for k = 1, 8 do s.cb[k] = keep(square(true, BLACK)) end
+    for k = 1, 8 do s.cf[k] = keep(square(true, WHITE)) end
+    s.name = keep(text(13, true))
+    s.team = keep(text(13, true))
+    s.dist = keep(text(13, true))
+    s.weap = keep(text(13, true))
+    for k = 1, 4 do s.fl[k] = keep(text(12, false)) end
+    for k = 1, 14 do s.bone[k] = keep(line()) end
+    Slots[i] = s
+end
+
+local function hide(s)
+    if s.on then
+        s.on = false
+        local all = s.all
+        for i = 1, #all do vis(all[i], false) end
+    end
+end
+
+local function sane(p)
+    if not p then return false end
+    local x, y, z = p.X, p.Y, p.Z
+    if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then return false end
+    if x ~= x or y ~= y or z ~= z then return false end
+    if y < -5000 or y > 100000 then return false end
+    return x > -1000000 and x < 1000000 and z > -1000000 and z < 1000000
+end
+
+local function entities()
+    local assets = workspace:FindFirstChild("game_assets")
+    return assets and assets:FindFirstChild("Entities") or nil
+end
+
+function Link.parse(raw, count, map)
+    local up, keys, found = string.unpack, Link.keys, 0
+    for i = 0, count - 1 do
+        local o = i * 32
+        if up("<I4", raw, o + 13) == 3 and up("<I4", raw, o + 29) % 16 == 5 then
+            local kp = up("<I8", raw, o + 17)
+            local key = keys[kp]
+            if not key and kp > 0x10000 and kp < 0x7FFFFFFFFFFF then
+                local okr, str = pcall(memory_read, "buffer", kp + 0x14, 42)
+                if okr and type(str) == "string" and #str == 42 and up("<I4", str, 1) == 38 and string.sub(str, 5, 5) == "{" then
+                    key = string.sub(str, 5, 42)
+                    keys[kp] = key
+                end
+            end
+            if key then
+                local v = up("<d", raw, o + 1)
+                if v == v and v > -1e12 and v < 1e12 and v == floor(v) then
+                    if map then map[key] = v end
+                    found = found + 1
+                end
+            end
+        end
+    end
+    return found
+end
+
+function Link.chunk(addr, count)
+    local okr, raw = pcall(memory_read, "buffer", addr, count * 32)
+    if not okr or type(raw) ~= "string" or #raw < count * 32 then return nil end
+    return raw
+end
+
+local Heap = { dead = {} }
+
+function Heap.header(p)
+    local okb, b = pcall(memory_read, "buffer", p, 0x40)
+    if not okb or type(b) ~= "string" or #b ~= 0x40 then return nil end
+    local size, blockSize = string.unpack("<I4I4", b, 0x21)
+    if size < 0x400 or size > 0x400000 or blockSize < 8 or blockSize > 0x2000 then return nil end
+    return b, size, blockSize
+end
+
+function Heap.pageOf(tbl)
+    local up = string.unpack
+    for _, span in ipairs({ 0x10000, 0x4000, 0x1000 }) do
+        local okb, back = pcall(memory_read, "buffer", tbl - span, span)
+        if okb and type(back) == "string" and #back == span then
+            for o = span - 0x40, 0, -8 do
+                local size, blockSize = up("<I4I4", back, o + 0x21)
+                if blockSize == 48 and size >= 0x1000 and size <= 0x100000 then
+                    local p = tbl - span + o
+                    if (tbl - (p + 0x40)) % 48 == 0 and tbl < p + 0x40 + size then return p end
+                end
+            end
+            return nil
+        end
+    end
+    return nil
+end
+
+function Heap.linked(start)
+    local up = string.unpack
+    local seen, queue, head, tables = { [start] = true }, { start }, 1, 0
+    while head <= #queue and head <= 400 do
+        local b, _, blockSize = Heap.header(queue[head])
+        head = head + 1
+        if b then
+            if blockSize == 48 then
+                tables = tables + 1
+                if tables >= 4 then return true end
+            end
+            for o = 1, 25, 8 do
+                local v = up("<I8", b, o)
+                if v > 0x10000 and v < 0x7FFFFFFFFFFF and not seen[v] then
+                    seen[v] = true
+                    queue[#queue + 1] = v
+                end
+            end
+        end
+    end
+    return false
+end
+
+function Heap.anchorFind()
+    local up = string.unpack
+    local list = {}
+    pcall(function()
+        local rs = game:GetService("ReplicatedStorage")
+        local rf = game:GetService("ReplicatedFirst")
+        local cc = rf:FindFirstChild("CustomCharacter")
+        local groups = { cc and cc:FindFirstChild("Controllers") or false, cc or false, rs or false, rf or false }
+        for i = 1, #groups do
+            local group, taken = groups[i], 0
+            local kids = group and group:GetChildren() or {}
+            for k = 1, #kids do
+                local c = kids[k]
+                if c.ClassName == "ModuleScript" and taken < 12 then
+                    taken = taken + 1
+                    list[#list + 1] = c
+                end
+            end
+        end
+    end)
+    local tried, tests, t0 = {}, 0, clock()
+    for _, inst in ipairs(list) do
+        local okb, b = pcall(memory_read, "buffer", inst.Address, 0x300)
+        if okb and type(b) == "string" and #b == 0x300 then
+            for o = 1, 0x2F9, 8 do
+                local p = up("<I8", b, o)
+                if p > 0x10000 and p < 0x7FFFFFFFFFFF and p % 8 == 0 and not tried[p] then
+                    tried[p] = true
+                    local okc, c = pcall(memory_read, "buffer", p, 0x100)
+                    if okc and type(c) == "string" and #c == 0x100 then
+                        for o2 = 1, 0xF9, 8 do
+                            local q = up("<I8", c, o2)
+                            if q > 0x10000 and q < 0x7FFFFFFFFFFF and q % 8 == 0 and not tried[q] then
+                                tried[q] = true
+                                local okh, hb = pcall(memory_read, "buffer", q, 8)
+                                if okh and type(hb) == "string" and #hb == 8 and string.byte(hb, 1) == 6 and string.byte(hb, 5) <= 20 then
+                                    local page = Heap.pageOf(q)
+                                    if page and not Heap.dead[page] then
+                                        tests = tests + 1
+                                        if Heap.linked(page) then return q end
+                                        if tests >= 12 then return nil end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    if clock() - t0 > 0.003 then
+                        task.wait(1 / 240)
+                        t0 = clock()
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function Heap.walk(visit)
+    local up = string.unpack
+    local start
+    for _, p in ipairs(Heap.pages or {}) do
+        local b, _, blockSize = Heap.header(p)
+        if b and blockSize == 48 then start = p break end
+    end
+    if not start and Heap.anchor then start = Heap.pageOf(Heap.anchor) end
+    if not start then
+        local found = Heap.anchorFind()
+        if found then
+            Heap.anchor = found
+            start = Heap.pageOf(found)
+        end
+    end
+    if not start then return false end
+    local slice = clock()
+    local seenPage, queue, head, tables = { [start] = true }, { start }, 1, {}
+    while head <= #queue and head <= 120000 do
+        local p = queue[head]
+        head = head + 1
+        local b, size, blockSize = Heap.header(p)
+        if b then
+            if blockSize == 48 then tables[#tables + 1] = { p, size } end
+            for o = 1, 25, 8 do
+                local v = up("<I8", b, o)
+                if v > 0x10000 and v < 0x7FFFFFFFFFFF and not seenPage[v] then
+                    seenPage[v] = true
+                    queue[#queue + 1] = v
+                end
+            end
+        end
+        if head % 200 == 0 and clock() - slice > 0.003 then
+            task.wait(1 / 240)
+            slice = clock()
+        end
+    end
+    Heap.seen = seenPage
+    if #tables < 4 then return false end
+    local keep = {}
+    for _, pg in ipairs(tables) do
+        local size = floor((pg[2] - 0x40) / 48) * 48
+        local okd, data = pcall(memory_read, "buffer", pg[1] + 0x40, size)
+        if okd and type(data) == "string" and #data == size then
+            keep[#keep + 1] = pg[1]
+            for o = 0, size - 48, 48 do
+                if string.byte(data, o + 1) == 6 then
+                    local np = up("<I8", data, o + 0x21)
+                    if np > 0x10000 and np < 0x7FFFFFFFFFFF then
+                        visit(pg[1] + 0x40 + o, string.byte(data, o + 5), np)
+                    end
+                end
+            end
+        end
+        if clock() - slice > 0.003 then
+            task.wait(1 / 240)
+            slice = clock()
+        end
+    end
+    Heap.pages = keep
+    return true
+end
+
+function Link.span()
+    local hdr = Link.hdr
+    if not hdr then return nil end
+    local okh, hb = pcall(memory_read, "buffer", hdr, 0x30)
+    if not okh or type(hb) ~= "string" or #hb < 0x30 or string.byte(hb, 1) ~= 6 then return nil end
+    local lsz = string.byte(hb, 5)
+    local np = string.unpack("<I8", hb, 0x21)
+    if lsz > 14 or np < 0x10000 or np > 0x7FFFFFFFFFFF then return nil end
+    return np, 2 ^ lsz
+end
+
+function Link.read()
+    local base, count = Link.span()
+    if not base then return nil end
+    local raw = Link.chunk(base, count)
+    if not raw then return nil end
+    Link.reads = (Link.reads or 0) + 1
+    if Link.reads % 15 == 0 then Link.keys = {} end
+    local map = {}
+    if Link.parse(raw, count, map) == 0 then return nil end
+    return map
+end
+
+function Link.try(hdr)
+    local mine = State.mineName
+    if not mine or type(hdr) ~= "number" then return nil end
+    local old = Link.hdr
+    Link.hdr = hdr
+    local map = Link.read()
+    Link.hdr = old
+    if not map or map[mine] ~= floor(LocalPlayer.UserId + 0.5) then return nil end
+    local score = 0
+    local ents = entities()
+    if ents then
+        local list = ents:GetChildren()
+        for i = 1, #list do
+            if map[list[i].Name] then score = score + 1 end
+        end
+    end
+    return { hdr = hdr, map = map, score = score }
+end
+
+function Link.adopt(c)
+    Link.hdr, Link.map = c.hdr, c.map
+    Link.tbl = c.hdr
+    Link.unknown = {}
+    Link.stale = false
+end
+
+function Link.fromFile()
+    local okr, body = pcall(readfile, CFG.linkFile)
+    if not okr or type(body) ~= "string" then return false end
+    local job, addr = string.match(body, "^(.-)|h(%d+)$")
+    if job ~= tostring(game.JobId) then return false end
+    local c = Link.try(tonumber(addr))
+    if not c then return false end
+    Link.adopt(c)
+    return true
+end
+
+function Link.sift(cands)
+    local up = string.unpack
+    local best = nil
+    local slice = clock()
+    local checked = {}
+    for i = 1, #cands do
+        local c = cands[i]
+        local count = math.min(2 ^ c[2], 48)
+        local okr, raw = pcall(memory_read, "buffer", c[3], count * 32)
+        if okr and type(raw) == "string" and #raw == count * 32 then
+            local hit = false
+            for n = 0, count - 1 do
+                local o = n * 32
+                if up("<I4", raw, o + 13) == 3 and up("<I4", raw, o + 29) % 16 == 5 then
+                    local kp = up("<I8", raw, o + 17)
+                    local known = checked[kp]
+                    if known == nil and kp > 0x10000 and kp < 0x7FFFFFFFFFFF then
+                        known = false
+                        local oks, str = pcall(memory_read, "buffer", kp + 0x14, 5)
+                        if oks and type(str) == "string" and #str == 5 and up("<I4", str, 1) == 38 and string.sub(str, 5, 5) == "{" then known = true end
+                        checked[kp] = known
+                    end
+                    if known then hit = true end
+                    break
+                end
+            end
+            if hit then
+                local t = Link.try(c[1])
+                if t and (not best or t.score > best.score) then best = t end
+            end
+        end
+        if i % 50 == 0 and clock() - slice > 0.003 then
+            task.wait(1 / 240)
+            slice = clock()
+        end
+    end
+    return best
+end
+
+function Link.scan()
+    local mine = State.mineName
+    if not mine then return false end
+    Link.tries = Link.tries + 1
+    Link.keys = {}
+    Heap.dead = {}
+    local best = nil
+    for _ = 1, 4 do
+        local cands = {}
+        local done = Heap.walk(function(tbl, lsz, np)
+            if lsz >= 3 and lsz <= 12 then cands[#cands + 1] = { tbl, lsz, np } end
+        end)
+        if done then best = Link.sift(cands) end
+        if best then break end
+        if not Heap.seen then break end
+        for p in pairs(Heap.seen) do Heap.dead[p] = true end
+        Heap.seen, Heap.pages, Heap.anchor = nil, nil, nil
+    end
+    if not best then
+        Link.stale = false
+        return false
+    end
+    Link.adopt(best)
+    pcall(writefile, CFG.linkFile, tostring(game.JobId) .. "|h" .. string.format("%.0f", best.hdr))
+    return true
+end
+
+local function weaponOf(p)
+    local cso = p:FindFirstChild("CurrentSelectedObject")
+    local slot = cso and cso.Value
+    if not slot then return nil end
+    local data = slot.Value
+    if not data then return nil end
+    local dn = data:FindFirstChild("DisplayName")
+    local v = dn and dn.Value
+    if type(v) == "string" and v ~= "" then return v end
+    return nil
+end
+
+local function refreshPlayers()
+    local list = Players:GetPlayers()
+    local map = {}
+    for i = 1, #list do
+        local p = list[i]
+        local id = p.UserId
+        if type(id) == "number" then map[floor(id + 0.5)] = p end
+    end
+    ById = map
+    local okq, squad = pcall(function() return LocalPlayer:GetAttribute("SquadName") end)
+    State.squad = okq and type(squad) == "string" and squad ~= "" and squad or nil
+    for id in pairs(Info) do
+        if not map[id] then Info[id] = nil end
+    end
+end
+
+local TeamIds, TeamCount = {}, 0
+
+local function teamId(squad)
+    local id = TeamIds[squad]
+    if id then return id end
+    local okc, list = pcall(function()
+        return game:GetService("TextChatService"):FindFirstChild("TextChannels"):GetChildren()
+    end)
+    if okc and type(list) == "table" then
+        for i = 1, #list do
+            local name = tostring(list[i].Name)
+            if name ~= "ServerChat" and string.sub(name, -4) == "Chat" then
+                local key = string.sub(name, 1, -5)
+                if not TeamIds[key] then
+                    TeamCount = TeamCount + 1
+                    TeamIds[key] = TeamCount
+                end
+            end
+        end
+    end
+    if not TeamIds[squad] then
+        TeamCount = TeamCount + 1
+        TeamIds[squad] = TeamCount
+    end
+    return TeamIds[squad]
+end
+
+local function infoFor(uid, now)
+    local p = ById[uid]
+    if not p then return nil end
+    local inf = Info[uid]
+    if inf and now - inf.at < 1 then return inf end
+    inf = inf or { name = tostring(p.Name) }
+    inf.at = now
+    local okw, w = pcall(weaponOf, p)
+    inf.weapon = okw and w or nil
+    local oks, sq = pcall(function() return p:GetAttribute("SquadName") end)
+    inf.squad = oks and type(sq) == "string" and sq ~= "" and sq or nil
+    local okd, dead = pcall(function() return p:GetAttribute("Dead") end)
+    inf.dead = okd and dead == true
+    Info[uid] = inf
+    return inf
+end
+
+local function resolveRig(m)
+    local root = m:FindFirstChild("HumanoidRootPart")
+    local head = m:FindFirstChild("Head")
+    if not root or not head then return nil end
+    local parts = {}
+    local full = true
+    for i = 1, #PARTS do
+        parts[i] = m:FindFirstChild(PARTS[i]) or false
+        if not parts[i] then full = false end
+    end
+    return { root = root, head = head, parts = parts, full = full }
+end
+
+local function collect(now)
+    local ents = entities()
+    local elist = ents and ents:GetChildren() or {}
+    local roots = {}
+    local haveMine = false
+    for i = 1, #elist do
+        local m = elist[i]
+        local part = m:FindFirstChild("Part")
+        local p = part and part.Position
+        if sane(p) then
+            local nm = m.Name
+            if nm == State.mineName then haveMine = true end
+            roots[#roots + 1] = { name = nm, model = m, x = p.X, y = p.Y, z = p.Z }
+        end
+    end
+    if not haveMine then
+        State.mineName = nil
+        if now >= (State.mineAt or 0) then
+            State.mineAt = now + 1
+            for i = 1, #roots do
+                if roots[i].model:GetAttribute("SimPlayerState") ~= nil then
+                    State.mineName = roots[i].name
+                    break
+                end
+            end
+        end
+    end
+    local mine = State.mineName
+    local live = {}
+    local out = {}
+    local cam = workspace.CurrentCamera
+    local cp = cam and cam.Position
+    if not sane(cp) then cp = nil end
+    local list = workspace:GetChildren()
+    for i = 1, #list do
+        local m = list[i]
+        if m.ClassName == "Model" and string.sub(m.Name, 1, 1) == "{" then
+            local addr = m.Address
+            local rig = Rigs[addr]
+            if not rig then
+                rig = resolveRig(m)
+                if rig and rig.full then Rigs[addr] = rig end
+            end
+            if rig then
+                live[addr] = true
+                local p = rig.root.Position
+                if sane(p) then
+                    local best, bestD = nil, 6
+                    for e = 1, #roots do
+                        local r = roots[e]
+                        local dx, dz, dy = p.X - r.x, p.Z - r.z, p.Y - r.y
+                        local d = dx * dx + dz * dz
+                        if d < bestD and dy > -3 and dy < 5 then
+                            best, bestD = r, d
+                        end
+                    end
+                    local near = 1e12
+                    if cp then
+                        local ax, ay, az = p.X - cp.X, p.Y - cp.Y, p.Z - cp.Z
+                        near = ax * ax + ay * ay + az * az
+                    end
+                    if not (best and best.name == mine) and not (mine == nil and near < 144) then
+                        local uid = best and Link.map[best.name] or nil
+                        if best and Link.tbl and not uid then
+                            local since = Link.unknown[best.name]
+                            if not since then
+                                Link.unknown[best.name] = now
+                            elseif now - since > 8 and not Link.stale then
+                                Link.stale = true
+                                if now >= (Link.autoAt or 0) then
+                                    Link.autoAt = now + 60
+                                    State.relink = true
+                                end
+                            end
+                        end
+                        local t = { d = near, root = rig.root, head = rig.head, parts = rig.parts, name = nil, weapon = nil, mate = false, bot = false, dead = false, squad = nil }
+                        if uid then
+                            if uid < 0 then
+                                t.name = "Bot"
+                                t.bot = true
+                            else
+                                local inf = infoFor(uid, now)
+                                if inf then
+                                    t.name = inf.name
+                                    t.weapon = inf.weapon
+                                    t.dead = inf.dead
+                                    t.squad = inf.squad
+                                    t.mate = State.squad ~= nil and inf.squad == State.squad
+                                end
+                            end
+                        end
+                        out[#out + 1] = t
+                    end
+                end
+            end
+        end
+    end
+    for addr in pairs(Rigs) do
+        if not live[addr] then Rigs[addr] = nil end
+    end
+    table.sort(out, function(a, b) return a.d < b.d end)
+    State.cam = cam
+    State.targets = out
+end
+
+function API.stop()
+    if not State.running then return end
+    State.running = false
+    if State.conn then pcall(function() State.conn:Disconnect() end) end
+    for i = 1, #Slots do
+        local all = Slots[i].all
+        for k = 1, #all do pcall(function() all[k].o:Remove() end) end
+    end
+    for _, group in ipairs({ API.loot, API.graves }) do
+        local texts = group and group.texts or {}
+        for i = 1, #texts do pcall(function() texts[i].o:Remove() end) end
+    end
+    pcall(function() Library:Unload() end)
+    if _G.AftermathESP == API then _G.AftermathESP = nil end
+end
+
+local function active()
+    if not (Cfg.loot or Cfg.graves or Cfg.box or Cfg.name or Cfg.teamid or Cfg.flags or Cfg.weapon or Cfg.distance or Cfg.skeleton) then return false end
+    local key = UI.Key
+    if not key then return true end
+    if key.Mode == ALWAYS or not key.Key then return true end
+    return key.State == true
+end
+
+task.spawn(function()
+    local nextPlayers, nextLink = 0, 0
+    while State.running do
+        if Library.Unloaded or not Library.Running then
+            API.stop()
+            break
+        end
+        local now = clock()
+        State.active = active()
+        if State.active then
+            if now >= nextPlayers then
+                nextPlayers = now + 2
+                pcall(refreshPlayers)
+            end
+            if Link.tbl and now >= nextLink then
+                nextLink = now + 2
+                local map = Link.read()
+                if map then Link.map = map end
+            end
+            local okc, err = pcall(collect, now)
+            if not okc then State.err = tostring(err) end
+        else
+            State.targets = {}
+        end
+        task.wait(0.3)
+    end
+end)
+
+task.spawn(function()
+    task.wait(1)
+    while State.running do
+        if State.mineName then
+            if State.relink then
+                State.relink = false
+                pcall(Link.scan)
+            elseif not Link.tbl and clock() >= (Link.retryAt or 0) then
+                local okf, good = pcall(Link.fromFile)
+                if not (okf and good) then pcall(Link.scan) end
+                if not Link.tbl then Link.retryAt = clock() + math.min(5 + Link.tries * 5, 30) end
+            end
+        end
+        task.wait(1)
+    end
+end)
+
+local box = { 0, 0, 0, 0 }
+local Q = {}
+local DIST = {}
+
+local function grow(x, y)
+    if x < box[1] then box[1] = x end
+    if x > box[2] then box[2] = x end
+    if y < box[3] then box[3] = y end
+    if y > box[4] then box[4] = y end
+end
+
+local function flag(s, k, label, color, fx, fy)
+    local d = s.fl[k]
+    txt(d, label)
+    pos(d, fx, fy + (k - 1) * 11)
+    col(d, color)
+    vis(d, true)
+end
+
+local function drawTarget(s, t, cx, cy, cz)
+    local rp = t.root.Position
+    if not sane(rp) then return false end
+    local dx, dy, dz = rp.X - cx, rp.Y - cy, rp.Z - cz
+    local range = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if range > Cfg.range or range < 2.5 then return false end
+    local px, py, pok = s.px, s.py, s.pok
+    local parts = t.parts
+    local n = 0
+    box[1], box[2], box[3], box[4] = 1e9, -1e9, 1e9, -1e9
+    for i = 1, #PARTS do
+        local part = parts[i]
+        local good = false
+        if part then
+            local pp = part.Position
+            if sane(pp) then
+                local sp, on = WorldToScreen(pp)
+                if on then
+                    good = true
+                    n = n + 1
+                    px[i], py[i] = sp.X, sp.Y
+                    grow(sp.X, sp.Y)
+                    local ex = nil
+                    if i == 1 then
+                        ex = Vector3.new(pp.X, pp.Y + 0.75, pp.Z)
+                    elseif FOOT[i] then
+                        ex = Vector3.new(pp.X, pp.Y - 0.3, pp.Z)
+                    end
+                    if ex then
+                        local ep, eon = WorldToScreen(ex)
+                        if eon then grow(ep.X, ep.Y) end
+                    end
+                end
+            end
+        end
+        pok[i] = good
+    end
+    local x0, x1, y0, y1
+    local have = false
+    if n >= 3 then
+        local w, h = box[2] - box[1], box[4] - box[3]
+        local pad = w * 0.08 + h * 0.03
+        x0, x1, y0, y1 = box[1] - pad, box[2] + pad, box[3], box[4]
+        local least = h * 0.3
+        if x1 - x0 < least then
+            local mid = (x0 + x1) / 2
+            x0, x1 = mid - least / 2, mid + least / 2
+        end
+        have = true
+    else
+        local top, ton = WorldToScreen(Vector3.new(rp.X, rp.Y + 3.1, rp.Z))
+        local bot, bon = WorldToScreen(Vector3.new(rp.X, rp.Y - 3, rp.Z))
+        if not ton or not bon then return false end
+        local h = bot.Y - top.Y
+        local w = h * 0.5
+        local mid = (top.X + bot.X) / 2
+        x0, x1, y0, y1 = mid - w / 2, mid + w / 2, top.Y, bot.Y
+    end
+    local bx, by = floor(x0 + 0.5), floor(y0 + 0.5)
+    local bw, bh = floor(x1 - x0 + 0.5), floor(y1 - y0 + 0.5)
+    if bw < 2 then bw = 2 end
+    if bh < 3 then return false end
+    s.on = true
+    local mid = bx + floor(bw / 2)
+
+    if Cfg.box and Cfg.box_corners then
+        local a, c = Cfg.box_alpha, Cfg.box_color
+        local lw, lh = floor(bw / 4), floor(bh / 4)
+        if lw < 3 then lw = 3 end
+        if lh < 3 then lh = 3 end
+        local rx, ry = bx + bw - 1, by + bh - 1
+        Q[1], Q[2], Q[3], Q[4] = bx, by, lw, 1
+        Q[5], Q[6], Q[7], Q[8] = bx, by, 1, lh
+        Q[9], Q[10], Q[11], Q[12] = rx - lw + 1, by, lw, 1
+        Q[13], Q[14], Q[15], Q[16] = rx, by, 1, lh
+        Q[17], Q[18], Q[19], Q[20] = bx, ry, lw, 1
+        Q[21], Q[22], Q[23], Q[24] = bx, ry - lh + 1, 1, lh
+        Q[25], Q[26], Q[27], Q[28] = rx - lw + 1, ry, lw, 1
+        Q[29], Q[30], Q[31], Q[32] = rx, ry - lh + 1, 1, lh
+        for i = 1, 8 do
+            local k = (i - 1) * 4
+            local d = s.cb[i]
+            rect(d, Q[k + 1] - 1, Q[k + 2] - 1, Q[k + 3] + 2, Q[k + 4] + 2)
+            alp(d, a)
+            vis(d, true)
+            d = s.cf[i]
+            rect(d, Q[k + 1], Q[k + 2], Q[k + 3], Q[k + 4])
+            col(d, c)
+            alp(d, a)
+            vis(d, true)
+        end
+        vis(s.box, false)
+        vis(s.boxO, false)
+        vis(s.boxI, false)
+    elseif Cfg.box then
+        for i = 1, 8 do
+            vis(s.cb[i], false)
+            vis(s.cf[i], false)
+        end
+        local a = Cfg.box_alpha
+        local d = s.box
+        rect(d, bx, by, bw, bh)
+        col(d, Cfg.box_color)
+        alp(d, a)
+        vis(d, true)
+        d = s.boxO
+        rect(d, bx - 1, by - 1, bw + 2, bh + 2)
+        alp(d, a)
+        vis(d, true)
+        d = s.boxI
+        rect(d, bx + 1, by + 1, bw - 2, bh - 2)
+        alp(d, a)
+        vis(d, true)
+    else
+        vis(s.box, false)
+        vis(s.boxO, false)
+        vis(s.boxI, false)
+        for i = 1, 8 do
+            vis(s.cb[i], false)
+            vis(s.cf[i], false)
+        end
+    end
+
+    if Cfg.name and t.name then
+        local d = s.name
+        txt(d, t.name)
+        pos(d, mid, by - 12)
+        col(d, Cfg.name_color)
+        alp(d, Cfg.name_alpha)
+        vis(d, true)
+    else
+        vis(s.name, false)
+    end
+    if Cfg.teamid and t.squad then
+        local d = s.team
+        txt(d, "Team: " .. teamId(t.squad))
+        pos(d, mid, (Cfg.name and t.name) and by - 24 or by - 12)
+        vis(d, true)
+    else
+        vis(s.team, false)
+    end
+
+    local yb = by + bh + 8
+    if Cfg.distance then
+        local meters = floor(range * 0.28 + 0.5)
+        local label = DIST[meters]
+        if not label then
+            label = meters .. "m"
+            DIST[meters] = label
+        end
+        local d = s.dist
+        txt(d, label)
+        pos(d, mid, yb)
+        vis(d, true)
+        yb = yb + 12
+    else
+        vis(s.dist, false)
+    end
+    if Cfg.weapon and t.weapon then
+        local d = s.weap
+        txt(d, t.weapon)
+        pos(d, mid, yb)
+        vis(d, true)
+    else
+        vis(s.weap, false)
+    end
+
+    local k = 0
+    if Cfg.flags then
+        local fx, fy = bx + bw + 5, by - 2
+        local hp = t.head.Position
+        local rise = sane(hp) and (hp.Y - rp.Y) or 2
+        if t.dead then
+            k = k + 1
+            flag(s, k, "DEAD", RED, fx, fy)
+        end
+        if rise < 1 then
+            k = k + 1
+            flag(s, k, "PRONE", WHITE, fx, fy)
+        elseif rise < 1.7 then
+            k = k + 1
+            flag(s, k, "CROUCH", WHITE, fx, fy)
+        end
+    end
+    for i = k + 1, 4 do vis(s.fl[i], false) end
+
+    if Cfg.skeleton and have then
+        local c, a = Cfg.skeleton_color, Cfg.skeleton_alpha
+        for i = 1, 14 do
+            local d = s.bone[i]
+            local a1, b1 = BA[i], BB[i]
+            if pok[a1] and pok[b1] then
+                seg(d, floor(px[a1] + 0.5), floor(py[a1] + 0.5), floor(px[b1] + 0.5), floor(py[b1] + 0.5))
+                col(d, c)
+                alp(d, a)
+                vis(d, true)
+            else
+                vis(d, false)
+            end
+        end
+    else
+        for i = 1, 14 do vis(s.bone[i], false) end
+    end
+    return true
+end
+
+local LOOT = {
+    ["Ammo"] = {
+        [1] = "Ammo 12 Gauge", [2] = "Ammo 223 Rem", [3] = "Ammo 22 LR", [4] = "Ammo 300 BLK", [5] = "Ammo 308 Win", [6] = "Ammo 40 mm Grenade", [7] = "Ammo 44 Magnum",
+        [8] = "Ammo 45 ACP", [9] = "Ammo 50 BMG", [10] = "Ammo 762 Soviet", [11] = "Ammo 762 x 54 MMR", [12] = "Ammo 9 MM Parabellum", [13] = "Ammo 9 x 39 MM",
+        [14] = "Ammo Arrow",
+    },
+    ["Crafting"] = {
+        [15] = "Advanced Composite Fiber", [16] = "Blueberry", [17] = "Charcoal Log", [18] = "Chopped Logs", [19] = "Coffee Can", [20] = "Composite Fiber",
+        [21] = "Duct Tape", [22] = "Glue Bottle", [23] = "Gun Powder", [24] = "Logs", [25] = "Plant Fiber", [26] = "Salt Packet", [27] = "Sponge",
+        [28] = "Spool Of Twine", [29] = "Spring", [30] = "Stick", [31] = "Sugar Packet", [32] = "Electrical Component", [33] = "Empty Can", [34] = "Empty Glass Jar",
+        [35] = "Empty Water Bottle", [36] = "Scrap Cloth", [37] = "Scrap Glass", [38] = "Scrap Metal", [39] = "Scrap Plastic",
+    },
+    ["Backpacks"] = {
+        [40] = "Backpack Tier 0.5", [41] = "Backpack Tier 1", [42] = "Backpack Tier 1.5", [43] = "Backpack Tier 2", [44] = "Backpack Tier 3", [45] = "Backpack Tier 4",
+        [46] = "Duffle Bag", [47] = "Makeshift Backpack", [48] = "Makeshift Satchel", [49] = "Mulepack",
+    },
+    ["Armor and clothing"] = {
+        [50] = "Altyn Face Mask", [51] = "Eyewear", [52] = "Makeshift Face Shield", [53] = "NVG Attachment Tier 1", [54] = "NVG Attachment Tier 2",
+        [55] = "NVG Attachment Tier 3", [56] = "Dexterity Gloves Tier 1", [57] = "Dexterity Gloves Tier 2", [58] = "Dexterity Gloves Tier 3", [59] = "Hat",
+        [60] = "Altyn Helmet", [61] = "Helmet Tier 1", [62] = "Helmet Tier 2", [63] = "Makeshift Helmet", [64] = "Balaclava FSB", [65] = "Gas Mask", [66] = "Mask",
+        [67] = "Ghillie Pants", [68] = "Hazmat Pants", [69] = "Pants Tier 1", [70] = "Pants Tier 2", [71] = "Pants Tier 3", [72] = "Russian FSB Pants",
+        [73] = "Ghillie Shirt", [74] = "Hazmat Shirt", [75] = "Russian FSB Shirt", [76] = "Shirt Tier 1", [77] = "Shirt Tier 2", [78] = "Shirt Tier 3",
+        [79] = "Clothwrap Shoes", [80] = "Dev Shoes", [81] = "Shoes Tier 1", [82] = "Shoes Tier 2", [83] = "Shoes Tier 3", [84] = "Makeshift Vest", [85] = "Ratnik Vest",
+        [86] = "Vest Tier 1", [87] = "Vest Tier 1.5", [88] = "Vest Tier 2", [89] = "Vest Tier 3",
+    },
+    ["Attachments"] = {
+        [90] = "Pistol Suppressor Muzzle", [91] = "Suppressor Muzzle", [92] = "ACOG Sight", [93] = "ACRO Sight", [94] = "Holo Sight", [95] = "LPVO Scope",
+        [96] = "Micro Reddot Sight", [97] = "Reddot Sight", [98] = "Reflex Sight", [99] = "Scope 16 x", [100] = "Scope 8 x", [101] = "Flashlight Underbarrel",
+        [102] = "Laser Sight", [103] = "Vertical Grip",
+    },
+    ["Melee"] = {
+        [104] = "Bolt Cutters", [105] = "Camp Axe", [106] = "Cleaver", [107] = "Combat Knife", [108] = "Crowbar", [109] = "Fire Axe", [110] = "Flashlight",
+        [111] = "Hand Saw", [112] = "Kitchen Knife", [113] = "Machete", [114] = "Makeshift Axe", [115] = "Metal Pipe", [116] = "Shovel", [117] = "Sledge Hammer",
+        [118] = "Steak Knife", [119] = "Wrench", [272] = "Tire Iron",
+    },
+    ["Guns"] = {
+        [120] = "AK47", [121] = "AKM", [122] = "AR15", [123] = "ASVAL", [124] = "AWM", [125] = "Barret 50", [126] = "Compound Bow", [127] = "Crossbow", [128] = "FNFAL",
+        [129] = "Famas", [130] = "G36 k", [131] = "Honey Badger", [132] = "M110 K", [133] = "M249", [134] = "M40 A1", [135] = "M4 A1", [136] = "M79", [137] = "MCX",
+        [138] = "MK14", [139] = "MK18", [140] = "MK47", [141] = "MP133", [142] = "MP5", [143] = "MRAD", [144] = "Makeshift Bow", [145] = "Makeshift SMG",
+        [146] = "Makeshift Shotgun", [147] = "Makeshift Sniper", [148] = "Mosin Nagant", [149] = "Mossberg 500", [150] = "NSR Chainsaw", [151] = "P90", [152] = "PKM",
+        [153] = "Recurve Bow", [154] = "Remington 1894", [155] = "Remington 700", [156] = "Renelli M4", [157] = "Ruger Takedown", [158] = "SCAR", [159] = "SKS",
+        [160] = "SPAS12", [161] = "SVD", [162] = "Saiga 12", [163] = "UMP45", [164] = "44 Magnum", [165] = "Desert Eagle", [166] = "FNX45", [167] = "Glock",
+        [168] = "M1911", [169] = "M9", [170] = "MK4", [171] = "Makarov", [172] = "P226", [173] = "Remington 1894 Short", [174] = "TEC9", [175] = "Uzi",
+    },
+    ["Throwables"] = {
+        [176] = "Chem Light", [177] = "Empty Glass Bottle", [178] = "Flare", [179] = "Frag Grenade", [180] = "Gas Grenade", [181] = "Molotov", [182] = "Pipe Bomb",
+        [183] = "Smoke Grenade", [184] = "Smoke Makeshift", [185] = "Snowball", [277] = "Flash Grenade", [278] = "Stun Grenade",
+    },
+    ["Other"] = {
+        [186] = "Handcuffs", [187] = "Airdrop Disc", [188] = "Airfield Disc", [189] = "Bunker Disc", [190] = "Chinese Bunker Disc", [191] = "Fireworks Base",
+        [192] = "Fireworks Happy", [193] = "Fireworks Show", [194] = "Halloween Coin", [195] = "Kamaz", [196] = "Pickup Truck", [197] = "Police Car", [198] = "Sedan",
+        [199] = "Tigr", [200] = "Campfire", [201] = "Anti Personnel Landmine", [202] = "Beartrap", [238] = "Biofuel", [239] = "Charcoal", [240] = "Lump Of Coal",
+        [252] = "Compass", [253] = "Lighter", [254] = "Makeshift Water Filter", [255] = "Scissors", [256] = "Battery 9 V", [257] = "Makeshift Armor Plate",
+        [258] = "Makeshift Weapon Repair Kit", [259] = "Reinforced Armor Plate", [260] = "Water Purification Tablets", [261] = "Weapon Repair Kit", [262] = "Car Keys",
+        [263] = "Spark Plug", [264] = "Vehicle Battery", [265] = "Scrip", [268] = "NPC Spawner", [269] = "Biodiesel", [270] = "Wheel", [271] = "Fuel Siphon",
+        [273] = "Tow Rope", [274] = "Jerry Can", [275] = "Canteen", [279] = "Gas Mask Filter", [280] = "Handcuff Key", [281] = "Vehicle Repair Kit",
+        [282] = "Cheater Refund Crate", [283] = "Wallet", [284] = "Power Cell",
+    },
+    ["Food and drink"] = {
+        [203] = "Blueberry Juice", [204] = "Coffee", [205] = "Cola", [206] = "Dirty Water", [207] = "Energy Drink", [208] = "Purified Water", [209] = "Soda",
+        [210] = "Stagnant Water", [211] = "Beans", [212] = "Bread", [213] = "Candy Corn", [214] = "Cereal", [215] = "Chips", [216] = "Chocolate Bar",
+        [217] = "Cooked Steak", [218] = "Apple", [219] = "Banana", [221] = "Orange", [222] = "Pear", [223] = "Honey", [224] = "MRE", [225] = "Mushroom Parasol",
+        [226] = "Peaches", [227] = "Peas", [228] = "Peppermint Candy", [229] = "Potato", [230] = "Raw Steak", [231] = "Sap", [232] = "Sardines", [233] = "Spam",
+        [234] = "Strawberry Jam", [235] = "Tactical Bacon", [236] = "Tomato Soup", [237] = "Tuna", [267] = "Juice Box",
+    },
+    ["Medical"] = {
+        [241] = "Antibiotics", [242] = "Bandage", [243] = "Dressed Bandage", [244] = "Healing Salve", [245] = "Leg Splint", [246] = "Makeshift Tourniquet",
+        [247] = "Medkit", [248] = "SAM Splint", [249] = "Saline Solution", [250] = "Small Medkit", [251] = "Tourniquet",
+    },
+}
+
+local LootName, LootCat = {}, {}
+for cat, list in pairs(LOOT) do
+    for id, name in pairs(list) do
+        LootName[id] = name
+        LootCat[id] = cat
+    end
+end
+
+local Loot = { items = {}, folders = {}, texts = {}, seen = {} }
+API.loot = Loot
+for i = 1, 48 do Loot.texts[i] = text(13, true) end
+
+local LOOT_SKIP = {
+    Interior = true, Exterior = true, SoundZones = true, Stairs = true, StairRamp = true, Bushes = true, Saplings = true,
+    RoadsPublished = true, Trees = true, Foliage = true, GroundLogs = true, Plants = true, Rocks = true, ZombieSpawns = true,
+}
+
+local function lootFolders()
+    local found = {}
+    local steps = 0
+    local function walk(inst, depth)
+        local kids = inst:GetChildren()
+        for i = 1, #kids do
+            local c = kids[i]
+            local cls = c.ClassName
+            if cls == "Folder" or cls == "Model" then
+                local n = c.Name
+                if n == "GroundItems" then
+                    found[#found + 1] = c
+                elseif depth < 6 and not LOOT_SKIP[n] then
+                    steps = steps + 1
+                    if steps % 120 == 0 then task.wait(0.01) end
+                    walk(c, depth + 1)
+                end
+            end
+        end
+    end
+    local wa = workspace:FindFirstChild("world_assets")
+    if wa then walk(wa, 0) end
+    local ga = workspace:FindFirstChild("game_assets")
+    local spawns = ga and ga:FindFirstChild("item_spawns")
+    if spawns then
+        local kids = spawns:GetChildren()
+        for i = 1, #kids do found[#found + 1] = kids[i] end
+    end
+    Loot.folders = found
+end
+
+local function lootScan()
+    local cam = workspace.CurrentCamera
+    local cp = cam and cam.Position
+    if not sane(cp) then return end
+    local reach = (Cfg.lootRange or 500) * 1.25
+    local far = reach * reach
+    local set = Cfg.lootSet
+    local seen, fresh = Loot.seen, {}
+    local list = {}
+    local folders = Loot.folders
+    for f = 1, #folders do
+        pcall(function()
+            local spawns = folders[f]:GetChildren()
+            for s = 1, #spawns do
+                local sp = spawns[s]
+                local cfgs = sp:GetChildren()
+                if #cfgs > 0 then
+                    local p = sp.Position
+                    if sane(p) then
+                        local dx, dy, dz = p.X - cp.X, p.Y - cp.Y, p.Z - cp.Z
+                        local d = dx * dx + dy * dy + dz * dz
+                        if d <= far then
+                            local row = 0
+                            for c = 1, #cfgs do
+                                local cfg = cfgs[c]
+                                local addr = cfg.Address
+                                local known = seen[addr]
+                                if known == nil then
+                                    known = false
+                                    if cfg.ClassName == "Configuration" then
+                                        local id = cfg:GetAttribute("CId")
+                                        local qty = cfg:GetAttribute("Quantity")
+                                        if type(id) == "number" then
+                                            local label = LootName[id] or ("Item " .. id)
+                                            if type(qty) == "number" and qty > 1 then label = label .. " x" .. floor(qty + 0.5) end
+                                            known = { label = label, cat = LootCat[id] or "Other" }
+                                        end
+                                    end
+                                end
+                                fresh[addr] = known
+                                if known and (not set or set[known.cat]) then
+                                    list[#list + 1] = { x = p.X, y = p.Y, z = p.Z, d = d, row = row, label = known.label }
+                                    row = row + 1
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end)
+    end
+    Loot.seen = fresh
+    table.sort(list, function(a, b) return a.d < b.d end)
+    for i = #list, 49, -1 do list[i] = nil end
+    Loot.items = list
+end
+
+local function lootDraw(cx, cy, cz)
+    local texts = Loot.texts
+    local n = 0
+    if Cfg.loot then
+        local list = Loot.items
+        local range = Cfg.lootRange or 500
+        local far = range * range
+        local c, a = Cfg.loot_color, Cfg.loot_alpha
+        local showDist = Cfg.distance
+        for i = 1, #list do
+            local it = list[i]
+            local dx, dy, dz = it.x - cx, it.y - cy, it.z - cz
+            local d = dx * dx + dy * dy + dz * dz
+            if d <= far then
+                local sp, on = WorldToScreen(Vector3.new(it.x, it.y, it.z))
+                if on then
+                    n = n + 1
+                    local t = texts[n]
+                    local label = it.label
+                    if showDist then
+                        local meters = floor(math.sqrt(d) * 0.28 + 0.5)
+                        if it.m ~= meters then
+                            it.m = meters
+                            it.full = label .. " " .. meters .. "m"
+                        end
+                        label = it.full
+                    end
+                    txt(t, label)
+                    pos(t, floor(sp.X + 0.5), floor(sp.Y + 0.5) + it.row * 12)
+                    col(t, c)
+                    alp(t, a)
+                    vis(t, true)
+                    if n >= #texts then break end
+                end
+            end
+        end
+    end
+    for i = n + 1, #texts do vis(texts[i], false) end
+end
+
+task.spawn(function()
+    local foldersAt = 0
+    while State.running do
+        if Cfg.loot and State.active then
+            local now = clock()
+            if now - foldersAt > 4 then
+                foldersAt = now
+                pcall(lootFolders)
+            end
+            pcall(lootScan)
+            task.wait(1.2)
+        else
+            if #Loot.items > 0 then Loot.items = {} end
+            task.wait(0.5)
+        end
+    end
+end)
+
+local Graves = { items = {}, texts = {} }
+API.graves = Graves
+for i = 1, 16 do Graves.texts[i] = text(13, true) end
+
+local function graveScan()
+    local list = {}
+    local kids = workspace:GetChildren()
+    for i = 1, #kids do
+        local m = kids[i]
+        if m.ClassName == "Model" then
+            local g = m:FindFirstChild("PlayerGrave")
+            if g then
+                local part = g:FindFirstChildWhichIsA("BasePart", true)
+                local p = part and part.Position
+                if sane(p) then
+                    local label = part:GetAttribute("DisplayName")
+                    if type(label) ~= "string" or label == "" then label = "Grave" end
+                    if part:GetAttribute("Empty") == true then label = label .. " (empty)" end
+                    list[#list + 1] = { x = p.X, y = p.Y + 1.5, z = p.Z, label = label }
+                    if #list >= 16 then break end
+                end
+            end
+        end
+    end
+    Graves.items = list
+end
+
+local function graveDraw(cx, cy, cz)
+    local texts = Graves.texts
+    local n = 0
+    if Cfg.graves then
+        local list = Graves.items
+        local range = Cfg.range or 5000
+        local far = range * range
+        local c, a = Cfg.graves_color, Cfg.graves_alpha
+        local showDist = Cfg.distance
+        for i = 1, #list do
+            local it = list[i]
+            local dx, dy, dz = it.x - cx, it.y - cy, it.z - cz
+            local d = dx * dx + dy * dy + dz * dz
+            if d <= far then
+                local sp, on = WorldToScreen(Vector3.new(it.x, it.y, it.z))
+                if on then
+                    n = n + 1
+                    local t = texts[n]
+                    local label = it.label
+                    if showDist then
+                        local meters = floor(math.sqrt(d) * 0.28 + 0.5)
+                        if it.m ~= meters then
+                            it.m = meters
+                            it.full = label .. " " .. meters .. "m"
+                        end
+                        label = it.full
+                    end
+                    txt(t, label)
+                    pos(t, floor(sp.X + 0.5), floor(sp.Y + 0.5))
+                    col(t, c)
+                    alp(t, a)
+                    vis(t, true)
+                end
+            end
+        end
+    end
+    for i = n + 1, #texts do vis(texts[i], false) end
+end
+
+task.spawn(function()
+    while State.running do
+        if Cfg.graves and State.active then
+            pcall(graveScan)
+            task.wait(1.5)
+        else
+            if #Graves.items > 0 then Graves.items = {} end
+            task.wait(0.5)
+        end
+    end
+end)
+
+State.conn = RunService.RenderStepped:Connect(function()
+    if not State.running then return end
+    local n = 0
+    local list = State.targets
+    local cam = State.cam
+    if State.active and cam and #list > 0 then
+        local cp = cam.Position
+        if sane(cp) then
+            local cx, cy, cz = cp.X, cp.Y, cp.Z
+            for i = 1, #list do
+                if n >= CFG.pool then break end
+                local t = list[i]
+                if (Cfg.team or not t.mate) and (Cfg.bots or not t.bot) then
+                    local s = Slots[n + 1]
+                    local okd, shown = pcall(drawTarget, s, t, cx, cy, cz)
+                    if okd and shown then
+                        n = n + 1
+                    else
+                        if not okd then State.err = tostring(shown) end
+                        hide(s)
+                    end
+                end
+            end
+        end
+    end
+    for i = n + 1, CFG.pool do hide(Slots[i]) end
+    local shown, marked = false, false
+    if State.active and cam and (Cfg.loot or Cfg.graves) then
+        local cp = cam.Position
+        if sane(cp) then
+            if Cfg.loot then
+                shown = true
+                pcall(lootDraw, cp.X, cp.Y, cp.Z)
+            end
+            if Cfg.graves then
+                marked = true
+                pcall(graveDraw, cp.X, cp.Y, cp.Z)
+            end
+        end
+    end
+    if not shown then
+        local texts = Loot.texts
+        for i = 1, #texts do vis(texts[i], false) end
+    end
+    if not marked then
+        local texts = Graves.texts
+        for i = 1, #texts do vis(texts[i], false) end
+    end
+end)
