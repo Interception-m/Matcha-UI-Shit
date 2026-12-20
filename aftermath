@@ -263,7 +263,7 @@ local function line()
 end
 
 for i = 1, CFG.pool do
-    local s = { all = {}, cb = {}, cf = {}, fl = {}, bone = {}, px = {}, py = {}, pok = {}, on = false }
+    local s = { all = {}, cb = {}, cf = {}, fl = {}, bone = {}, on = false, stamp = 0 }
     local function keep(d)
         s.all[#s.all + 1] = d
         return d
@@ -688,18 +688,28 @@ local function teamId(squad)
     return TeamIds[squad]
 end
 
+local InfoLeft = { n = 0 }
+
+local function attr(inst, name)
+    return inst:GetAttribute(name)
+end
+
 local function infoFor(uid, now)
     local p = ById[uid]
     if not p then return nil end
     local inf = Info[uid]
-    if inf and now - inf.at < 1 then return inf end
-    inf = inf or { name = tostring(p.Name) }
-    inf.at = now
+    if inf then
+        if now - inf.at < 1 or InfoLeft.n <= 0 then return inf end
+        InfoLeft.n = InfoLeft.n - 1
+        inf.at = now
+    else
+        inf = { name = tostring(p.Name), at = now - (uid % 10) * 0.1 }
+    end
     local okw, w = pcall(weaponOf, p)
     inf.weapon = okw and w or nil
-    local oks, sq = pcall(function() return p:GetAttribute("SquadName") end)
+    local oks, sq = pcall(attr, p, "SquadName")
     inf.squad = oks and type(sq) == "string" and sq ~= "" and sq or nil
-    local okd, dead = pcall(function() return p:GetAttribute("Dead") end)
+    local okd, dead = pcall(attr, p, "Dead")
     inf.dead = okd and dead == true
     Info[uid] = inf
     return inf
@@ -715,108 +725,187 @@ local function resolveRig(m)
         parts[i] = m:FindFirstChild(PARTS[i]) or false
         if not parts[i] then full = false end
     end
-    return { root = root, head = head, parts = parts, full = full }
+    return { root = root, head = head, parts = parts, full = full, vs = {}, ex = {}, next = 0, retry = 0, ok = false, posed = false }
 end
 
+local Skip, Ents, MineMiss = {}, {}, {}
+local Tick = { n = 0 }
+
 local function collect(now)
+    Tick.n = Tick.n + 1
+    if Tick.n % 10 == 0 then Ents = {} end
+    InfoLeft.n = 4
+    local slice = clock()
     local ents = entities()
     local elist = ents and ents:GetChildren() or {}
     local roots = {}
     local haveMine = false
+    local seen = {}
+    local mineName = State.mineName
     for i = 1, #elist do
         local m = elist[i]
-        local part = m:FindFirstChild("Part")
-        local p = part and part.Position
-        if sane(p) then
-            local nm = m.Name
-            if nm == State.mineName then haveMine = true end
-            roots[#roots + 1] = { name = nm, model = m, x = p.X, y = p.Y, z = p.Z }
+        local addr = m.Address
+        local e = Ents[addr]
+        if not e then
+            local part = m:FindFirstChild("Part")
+            if part then
+                e = { part = part, name = m.Name }
+                Ents[addr] = e
+            end
+        end
+        if e then
+            seen[addr] = true
+            local p = e.part.Position
+            if sane(p) then
+                if e.name == mineName then haveMine = true end
+                roots[#roots + 1] = { name = e.name, model = m, addr = addr, x = p.X, y = p.Y, z = p.Z, cd = 0 }
+            else
+                Ents[addr] = nil
+            end
+        end
+        if i % 8 == 0 and clock() - slice > 0.003 then
+            task.wait(1 / 240)
+            slice = clock()
         end
     end
+    for addr in pairs(Ents) do
+        if not seen[addr] then Ents[addr] = nil end
+    end
+    local cam = workspace.CurrentCamera
+    local cp = cam and cam.Position
+    if not sane(cp) then cp = nil end
+    local kx, ky, kz = 0, 0, 0
+    if cp then kx, ky, kz = cp.X, cp.Y, cp.Z end
     if not haveMine then
         State.mineName = nil
-        if now >= (State.mineAt or 0) then
-            State.mineAt = now + 1
+        if cp then
             for i = 1, #roots do
-                if roots[i].model:GetAttribute("SimPlayerState") ~= nil then
-                    State.mineName = roots[i].name
+                local r = roots[i]
+                local ax, ay, az = r.x - kx, r.y - ky, r.z - kz
+                r.cd = ax * ax + ay * ay + az * az
+            end
+            table.sort(roots, function(a, b) return a.cd < b.cd end)
+        end
+        local budget = 4
+        for i = 1, #roots do
+            local r = roots[i]
+            local miss = MineMiss[r.addr]
+            if not miss or now >= miss then
+                if budget <= 0 then break end
+                budget = budget - 1
+                if r.model:GetAttribute("SimPlayerState") ~= nil then
+                    State.mineName = r.name
                     break
                 end
+                MineMiss[r.addr] = now + 3
             end
+        end
+        for addr, at in pairs(MineMiss) do
+            if now >= at then MineMiss[addr] = nil end
         end
     end
     local mine = State.mineName
     local live = {}
     local out = {}
-    local cam = workspace.CurrentCamera
-    local cp = cam and cam.Position
-    if not sane(cp) then cp = nil end
     local list = workspace:GetChildren()
     for i = 1, #list do
         local m = list[i]
-        if m.ClassName == "Model" and string.sub(m.Name, 1, 1) == "{" then
-            local addr = m.Address
-            local rig = Rigs[addr]
-            if not rig then
-                rig = resolveRig(m)
-                if rig and rig.full then Rigs[addr] = rig end
-            end
-            if rig then
-                live[addr] = true
-                local p = rig.root.Position
-                if sane(p) then
-                    local best, bestD = nil, 6
-                    for e = 1, #roots do
-                        local r = roots[e]
-                        local dx, dz, dy = p.X - r.x, p.Z - r.z, p.Y - r.y
-                        local d = dx * dx + dz * dz
-                        if d < bestD and dy > -3 and dy < 5 then
-                            best, bestD = r, d
-                        end
-                    end
-                    local near = 1e12
-                    if cp then
-                        local ax, ay, az = p.X - cp.X, p.Y - cp.Y, p.Z - cp.Z
-                        near = ax * ax + ay * ay + az * az
-                    end
-                    if not (best and best.name == mine) and not (mine == nil and near < 144) then
-                        local uid = best and Link.map[best.name] or nil
-                        if best and Link.tbl and not uid then
-                            local since = Link.unknown[best.name]
-                            if not since then
-                                Link.unknown[best.name] = now
-                            elseif now - since > 8 and not Link.stale then
-                                Link.stale = true
-                                if now >= (Link.autoAt or 0) then
-                                    Link.autoAt = now + 60
-                                    State.relink = true
-                                end
-                            end
-                        end
-                        local t = { d = near, root = rig.root, head = rig.head, parts = rig.parts, name = nil, weapon = nil, mate = false, bot = false, dead = false, squad = nil }
-                        if uid then
-                            if uid < 0 then
-                                t.name = "Bot"
-                                t.bot = true
-                            else
-                                local inf = infoFor(uid, now)
-                                if inf then
-                                    t.name = inf.name
-                                    t.weapon = inf.weapon
-                                    t.dead = inf.dead
-                                    t.squad = inf.squad
-                                    t.mate = State.squad ~= nil and inf.squad == State.squad
-                                end
-                            end
-                        end
-                        out[#out + 1] = t
-                    end
+        local addr = m.Address
+        local rig = Rigs[addr]
+        if rig then
+            if not rig.full and now >= rig.retry then
+                local fresh = resolveRig(m)
+                if fresh then
+                    rig.root, rig.head, rig.parts, rig.full = fresh.root, fresh.head, fresh.parts, fresh.full
+                    rig.retry = now + 1
+                    rig.next = 0
+                else
+                    Rigs[addr] = nil
+                    rig = nil
                 end
             end
+        else
+            local skip = Skip[addr]
+            if not skip or now >= skip then
+                if m.ClassName == "Model" and string.sub(m.Name, 1, 1) == "{" then
+                    rig = resolveRig(m)
+                    if rig then
+                        rig.retry = now + 1
+                        Rigs[addr] = rig
+                    else
+                        Skip[addr] = now + 1
+                    end
+                else
+                    Skip[addr] = now + 5
+                end
+            end
+        end
+        if rig then
+            live[addr] = true
+            local p = rig.root.Position
+            if sane(p) then
+                local best, bestD = nil, 6
+                for e = 1, #roots do
+                    local r = roots[e]
+                    local dx, dz, dy = p.X - r.x, p.Z - r.z, p.Y - r.y
+                    local d = dx * dx + dz * dz
+                    if d < bestD and dy > -3 and dy < 5 then
+                        best, bestD = r, d
+                    end
+                end
+                local near = 1e12
+                if cp then
+                    local ax, ay, az = p.X - kx, p.Y - ky, p.Z - kz
+                    near = ax * ax + ay * ay + az * az
+                end
+                if not (best and best.name == mine) and not (mine == nil and near < 144) then
+                    local uid = best and Link.map[best.name] or nil
+                    if best and Link.tbl and not uid then
+                        local since = Link.unknown[best.name]
+                        if not since then
+                            Link.unknown[best.name] = now
+                        elseif now - since > 8 and not Link.stale then
+                            Link.stale = true
+                            if now >= (Link.autoAt or 0) then
+                                Link.autoAt = now + 60
+                                State.relink = true
+                            end
+                        end
+                    end
+                    local t = { d = near, rig = rig, root = rig.root, head = rig.head, parts = rig.parts, name = nil, weapon = nil, mate = false, bot = false, dead = false, squad = nil }
+                    if uid then
+                        if uid < 0 then
+                            t.name = "Bot"
+                            t.bot = true
+                        else
+                            local inf = infoFor(uid, now)
+                            if inf then
+                                t.name = inf.name
+                                t.weapon = inf.weapon
+                                t.dead = inf.dead
+                                t.squad = inf.squad
+                                t.mate = State.squad ~= nil and inf.squad == State.squad
+                            end
+                        end
+                    end
+                    out[#out + 1] = t
+                end
+            end
+        end
+        if i % 8 == 0 and clock() - slice > 0.003 then
+            task.wait(1 / 240)
+            slice = clock()
         end
     end
     for addr in pairs(Rigs) do
         if not live[addr] then Rigs[addr] = nil end
+    end
+    if Tick.n % 20 == 0 then
+        local here = {}
+        for i = 1, #list do here[list[i].Address] = true end
+        for addr in pairs(Skip) do
+            if not here[addr] then Skip[addr] = nil end
+        end
     end
     table.sort(out, function(a, b) return a.d < b.d end)
     State.cam = cam
@@ -847,6 +936,8 @@ local function active()
     return key.State == true
 end
 
+local EMPTY = {}
+
 task.spawn(function()
     local nextPlayers, nextLink = 0, 0
     while State.running do
@@ -856,7 +947,7 @@ task.spawn(function()
         end
         local now = clock()
         State.active = active()
-        if State.active then
+        if State.active and (Cfg.box or Cfg.name or Cfg.teamid or Cfg.flags or Cfg.weapon or Cfg.distance or Cfg.skeleton) then
             if now >= nextPlayers then
                 nextPlayers = now + 2
                 pcall(refreshPlayers)
@@ -869,7 +960,8 @@ task.spawn(function()
             local okc, err = pcall(collect, now)
             if not okc then State.err = tostring(err) end
         else
-            State.targets = {}
+            State.cam = workspace.CurrentCamera
+            State.targets = EMPTY
         end
         task.wait(0.3)
     end
@@ -892,16 +984,9 @@ task.spawn(function()
     end
 end)
 
-local box = { 0, 0, 0, 0 }
-local Q = {}
-local DIST = {}
-
-local function grow(x, y)
-    if x < box[1] then box[1] = x end
-    if x > box[2] then box[2] = x end
-    if y < box[3] then box[3] = y end
-    if y > box[4] then box[4] = y end
-end
+local W2S, V3, sqrt = WorldToScreen, Vector3.new, math.sqrt
+local PX, PY, POK, Q, DIST, TEAM = {}, {}, {}, {}, {}, {}
+local Frame = { n = 0 }
 
 local function flag(s, k, label, color, fx, fy)
     local d = s.fl[k]
@@ -911,49 +996,127 @@ local function flag(s, k, label, color, fx, fy)
     vis(d, true)
 end
 
-local function drawTarget(s, t, cx, cy, cz)
-    local rp = t.root.Position
-    if not sane(rp) then return false end
-    local dx, dy, dz = rp.X - cx, rp.Y - cy, rp.Z - cz
-    local range = math.sqrt(dx * dx + dy * dy + dz * dz)
-    if range > Cfg.range or range < 2.5 then return false end
-    local px, py, pok = s.px, s.py, s.pok
-    local parts = t.parts
-    local n = 0
-    box[1], box[2], box[3], box[4] = 1e9, -1e9, 1e9, -1e9
-    for i = 1, #PARTS do
+local function acquire(rig)
+    local s = rig.slot
+    if s and s.owner == rig then return s end
+    local f = Frame.n
+    local pick, age = nil, f
+    for i = 1, #Slots do
+        local c = Slots[i]
+        if c.stamp < age then
+            pick, age = c, c.stamp
+            if age == 0 then break end
+        end
+    end
+    if not pick then return nil end
+    if pick.owner then pick.owner.slot = nil end
+    pick.owner = rig
+    rig.slot = pick
+    return pick
+end
+
+local function pose(rig, now, cx, cy, cz, lx, ly, lz)
+    local rp = rig.root.Position
+    if not sane(rp) then
+        rig.ok = false
+        rig.next = now + 0.05
+        return
+    end
+    local rx, ry, rz = rp.X, rp.Y, rp.Z
+    rig.ok, rig.rx, rig.ry, rig.rz = true, rx, ry, rz
+    local dx, dy, dz = rx - cx, ry - cy, rz - cz
+    local d2 = dx * dx + dy * dy + dz * dz
+    local reach = Cfg.range
+    if d2 > reach * reach or d2 < 6.25 or dx * lx + dy * ly + dz * lz < -12 then
+        rig.posed = false
+        rig.next = now + 0.1
+        return
+    end
+    local vs, ex, parts = rig.vs, rig.ex, rig.parts
+    local headY = nil
+    for i = 1, 15 do
         local part = parts[i]
-        local good = false
+        local v, e = false, false
         if part then
             local pp = part.Position
             if sane(pp) then
-                local sp, on = WorldToScreen(pp)
-                if on then
-                    good = true
-                    n = n + 1
-                    px[i], py[i] = sp.X, sp.Y
-                    grow(sp.X, sp.Y)
-                    local ex = nil
-                    if i == 1 then
-                        ex = Vector3.new(pp.X, pp.Y + 0.75, pp.Z)
-                    elseif FOOT[i] then
-                        ex = Vector3.new(pp.X, pp.Y - 0.3, pp.Z)
-                    end
-                    if ex then
-                        local ep, eon = WorldToScreen(ex)
-                        if eon then grow(ep.X, ep.Y) end
+                v = pp
+                if i == 1 then
+                    headY = pp.Y
+                    e = V3(pp.X, pp.Y + 0.75, pp.Z)
+                elseif FOOT[i] then
+                    e = V3(pp.X, pp.Y - 0.3, pp.Z)
+                end
+            end
+        end
+        vs[i], ex[i] = v, e
+    end
+    rig.headY = headY
+    rig.top = V3(rx, ry + 3.1, rz)
+    rig.bot = V3(rx, ry - 3, rz)
+    rig.posed = true
+    if d2 < 46000 then
+        rig.next = now + 0.012
+    elseif d2 < 290000 then
+        rig.next = now + 0.02
+    elseif d2 < 2050000 then
+        rig.next = now + 0.04
+    else
+        rig.next = now + 0.08
+    end
+end
+
+local function drawTarget(t, now, cx, cy, cz, lx, ly, lz)
+    local rig = t.rig
+    if now >= rig.next then pose(rig, now, cx, cy, cz, lx, ly, lz) end
+    if not rig.ok then return false end
+    local dx, dy, dz = rig.rx - cx, rig.ry - cy, rig.rz - cz
+    local d2 = dx * dx + dy * dy + dz * dz
+    local reach = Cfg.range
+    if d2 > reach * reach or d2 < 6.25 then return false end
+    if dx * lx + dy * ly + dz * lz < -12 then return false end
+    if not rig.posed then
+        pose(rig, now, cx, cy, cz, lx, ly, lz)
+        if not rig.posed then return false end
+    end
+    local vs, ex = rig.vs, rig.ex
+    local n = 0
+    local b1, b2, b3, b4 = 1e9, -1e9, 1e9, -1e9
+    for i = 1, 15 do
+        local v = vs[i]
+        local good = false
+        if v then
+            local sp, on = W2S(v)
+            if on then
+                good = true
+                n = n + 1
+                local sx, sy = sp.X, sp.Y
+                PX[i], PY[i] = sx, sy
+                if sx < b1 then b1 = sx end
+                if sx > b2 then b2 = sx end
+                if sy < b3 then b3 = sy end
+                if sy > b4 then b4 = sy end
+                local e = ex[i]
+                if e then
+                    local ep, eon = W2S(e)
+                    if eon then
+                        local qx, qy = ep.X, ep.Y
+                        if qx < b1 then b1 = qx end
+                        if qx > b2 then b2 = qx end
+                        if qy < b3 then b3 = qy end
+                        if qy > b4 then b4 = qy end
                     end
                 end
             end
         end
-        pok[i] = good
+        POK[i] = good
     end
     local x0, x1, y0, y1
     local have = false
     if n >= 3 then
-        local w, h = box[2] - box[1], box[4] - box[3]
+        local w, h = b2 - b1, b4 - b3
         local pad = w * 0.08 + h * 0.03
-        x0, x1, y0, y1 = box[1] - pad, box[2] + pad, box[3], box[4]
+        x0, x1, y0, y1 = b1 - pad, b2 + pad, b3, b4
         local least = h * 0.3
         if x1 - x0 < least then
             local mid = (x0 + x1) / 2
@@ -961,8 +1124,8 @@ local function drawTarget(s, t, cx, cy, cz)
         end
         have = true
     else
-        local top, ton = WorldToScreen(Vector3.new(rp.X, rp.Y + 3.1, rp.Z))
-        local bot, bon = WorldToScreen(Vector3.new(rp.X, rp.Y - 3, rp.Z))
+        local top, ton = W2S(rig.top)
+        local bot, bon = W2S(rig.bot)
         if not ton or not bon then return false end
         local h = bot.Y - top.Y
         local w = h * 0.5
@@ -972,8 +1135,14 @@ local function drawTarget(s, t, cx, cy, cz)
     local bx, by = floor(x0 + 0.5), floor(y0 + 0.5)
     local bw, bh = floor(x1 - x0 + 0.5), floor(y1 - y0 + 0.5)
     if bw < 2 then bw = 2 end
-    if bh < 3 then return false end
+    if bh < 4 then
+        by = by - floor((4 - bh) / 2)
+        bh = 4
+    end
+    local s = acquire(rig)
+    if not s then return false end
     s.on = true
+    s.stamp = Frame.n
     local mid = bx + floor(bw / 2)
 
     if Cfg.box and Cfg.box_corners then
@@ -1044,9 +1213,15 @@ local function drawTarget(s, t, cx, cy, cz)
     else
         vis(s.name, false)
     end
-    if Cfg.teamid and t.squad then
+    local squad = t.squad
+    if Cfg.teamid and squad then
         local d = s.team
-        txt(d, "Team: " .. teamId(t.squad))
+        local label = TEAM[squad]
+        if not label then
+            label = "Team: " .. teamId(squad)
+            TEAM[squad] = label
+        end
+        txt(d, label)
         pos(d, mid, (Cfg.name and t.name) and by - 24 or by - 12)
         vis(d, true)
     else
@@ -1055,7 +1230,7 @@ local function drawTarget(s, t, cx, cy, cz)
 
     local yb = by + bh + 8
     if Cfg.distance then
-        local meters = floor(range * 0.28 + 0.5)
+        local meters = floor(sqrt(d2) * 0.28 + 0.5)
         local label = DIST[meters]
         if not label then
             label = meters .. "m"
@@ -1081,8 +1256,8 @@ local function drawTarget(s, t, cx, cy, cz)
     local k = 0
     if Cfg.flags then
         local fx, fy = bx + bw + 5, by - 2
-        local hp = t.head.Position
-        local rise = sane(hp) and (hp.Y - rp.Y) or 2
+        local headY = rig.headY
+        local rise = headY and (headY - rig.ry) or 2
         if t.dead then
             k = k + 1
             flag(s, k, "DEAD", RED, fx, fy)
@@ -1101,9 +1276,9 @@ local function drawTarget(s, t, cx, cy, cz)
         local c, a = Cfg.skeleton_color, Cfg.skeleton_alpha
         for i = 1, 14 do
             local d = s.bone[i]
-            local a1, b1 = BA[i], BB[i]
-            if pok[a1] and pok[b1] then
-                seg(d, floor(px[a1] + 0.5), floor(py[a1] + 0.5), floor(px[b1] + 0.5), floor(py[b1] + 0.5))
+            local a1, b1i = BA[i], BB[i]
+            if POK[a1] and POK[b1i] then
+                seg(d, floor(PX[a1] + 0.5), floor(PY[a1] + 0.5), floor(PX[b1i] + 0.5), floor(PY[b1i] + 0.5))
                 col(d, c)
                 alp(d, a)
                 vis(d, true)
@@ -1196,7 +1371,7 @@ for cat, list in pairs(LOOT) do
     end
 end
 
-local Loot = { items = {}, folders = {}, texts = {}, seen = {} }
+local Loot = { items = {}, folders = {}, ground = {}, texts = {}, seen = {}, used = 0 }
 API.loot = Loot
 for i = 1, 48 do Loot.texts[i] = text(13, true) end
 
@@ -1205,9 +1380,9 @@ local LOOT_SKIP = {
     RoadsPublished = true, Trees = true, Foliage = true, GroundLogs = true, Plants = true, Rocks = true, ZombieSpawns = true,
 }
 
-local function lootFolders()
+local function lootWalk()
     local found = {}
-    local steps = 0
+    local slice = clock()
     local function walk(inst, depth)
         local kids = inst:GetChildren()
         for i = 1, #kids do
@@ -1218,22 +1393,80 @@ local function lootFolders()
                 if n == "GroundItems" then
                     found[#found + 1] = c
                 elseif depth < 6 and not LOOT_SKIP[n] then
-                    steps = steps + 1
-                    if steps % 120 == 0 then task.wait(0.01) end
                     walk(c, depth + 1)
                 end
+            end
+            if clock() - slice > 0.003 then
+                task.wait(1 / 240)
+                slice = clock()
             end
         end
     end
     local wa = workspace:FindFirstChild("world_assets")
     if wa then walk(wa, 0) end
+    Loot.ground = found
+end
+
+local function lootFolders()
+    local list = {}
+    local ground = Loot.ground
+    for i = 1, #ground do list[i] = ground[i] end
     local ga = workspace:FindFirstChild("game_assets")
     local spawns = ga and ga:FindFirstChild("item_spawns")
     if spawns then
         local kids = spawns:GetChildren()
-        for i = 1, #kids do found[#found + 1] = kids[i] end
+        for i = 1, #kids do list[#list + 1] = kids[i] end
     end
-    Loot.folders = found
+    Loot.folders = list
+end
+
+local Scan = {}
+
+local function lootFolder(folder)
+    local spawns = folder:GetChildren()
+    local cx, cy, cz, far, set = Scan.cx, Scan.cy, Scan.cz, Scan.far, Scan.set
+    local seen, fresh, list = Scan.seen, Scan.fresh, Scan.list
+    for s = 1, #spawns do
+        local sp = spawns[s]
+        local p = sp.Position
+        if sane(p) then
+            local px, py, pz = p.X, p.Y, p.Z
+            local dx, dy, dz = px - cx, py - cy, pz - cz
+            local d = dx * dx + dy * dy + dz * dz
+            if d <= far then
+                local cfgs = sp:GetChildren()
+                local row = 0
+                local v = nil
+                for c = 1, #cfgs do
+                    local cfg = cfgs[c]
+                    local addr = cfg.Address
+                    local known = seen[addr]
+                    if known == nil then
+                        known = false
+                        if cfg.ClassName == "Configuration" then
+                            local id = cfg:GetAttribute("CId")
+                            if type(id) == "number" then
+                                local qty = cfg:GetAttribute("Quantity")
+                                local label = LootName[id] or ("Item " .. id)
+                                if type(qty) == "number" and qty > 1 then label = label .. " x" .. floor(qty + 0.5) end
+                                known = { label = label, cat = LootCat[id] or "Other" }
+                            end
+                        end
+                    end
+                    fresh[addr] = known
+                    if known and (not set or set[known.cat]) then
+                        v = v or V3(px, py, pz)
+                        list[#list + 1] = { x = px, y = py, z = pz, d = d, row = row, label = known.label, v = v }
+                        row = row + 1
+                    end
+                end
+            end
+        end
+        if s % 8 == 0 and clock() - Scan.slice > 0.003 then
+            task.wait(1 / 240)
+            Scan.slice = clock()
+        end
+    end
 end
 
 local function lootScan()
@@ -1241,103 +1474,76 @@ local function lootScan()
     local cp = cam and cam.Position
     if not sane(cp) then return end
     local reach = (Cfg.lootRange or 500) * 1.25
-    local far = reach * reach
-    local set = Cfg.lootSet
-    local seen, fresh = Loot.seen, {}
     local list = {}
+    Scan.cx, Scan.cy, Scan.cz, Scan.far, Scan.set = cp.X, cp.Y, cp.Z, reach * reach, Cfg.lootSet
+    Scan.seen, Scan.fresh, Scan.list, Scan.slice = Loot.seen, {}, list, clock()
     local folders = Loot.folders
-    for f = 1, #folders do
-        pcall(function()
-            local spawns = folders[f]:GetChildren()
-            for s = 1, #spawns do
-                local sp = spawns[s]
-                local cfgs = sp:GetChildren()
-                if #cfgs > 0 then
-                    local p = sp.Position
-                    if sane(p) then
-                        local dx, dy, dz = p.X - cp.X, p.Y - cp.Y, p.Z - cp.Z
-                        local d = dx * dx + dy * dy + dz * dz
-                        if d <= far then
-                            local row = 0
-                            for c = 1, #cfgs do
-                                local cfg = cfgs[c]
-                                local addr = cfg.Address
-                                local known = seen[addr]
-                                if known == nil then
-                                    known = false
-                                    if cfg.ClassName == "Configuration" then
-                                        local id = cfg:GetAttribute("CId")
-                                        local qty = cfg:GetAttribute("Quantity")
-                                        if type(id) == "number" then
-                                            local label = LootName[id] or ("Item " .. id)
-                                            if type(qty) == "number" and qty > 1 then label = label .. " x" .. floor(qty + 0.5) end
-                                            known = { label = label, cat = LootCat[id] or "Other" }
-                                        end
-                                    end
-                                end
-                                fresh[addr] = known
-                                if known and (not set or set[known.cat]) then
-                                    list[#list + 1] = { x = p.X, y = p.Y, z = p.Z, d = d, row = row, label = known.label }
-                                    row = row + 1
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end)
-    end
-    Loot.seen = fresh
+    for f = 1, #folders do pcall(lootFolder, folders[f]) end
+    Loot.seen = Scan.fresh
     table.sort(list, function(a, b) return a.d < b.d end)
     for i = #list, 49, -1 do list[i] = nil end
     Loot.items = list
 end
 
-local function lootDraw(cx, cy, cz)
+local function lootDraw(cx, cy, cz, lx, ly, lz)
     local texts = Loot.texts
-    local n = 0
-    if Cfg.loot then
-        local list = Loot.items
-        local range = Cfg.lootRange or 500
-        local far = range * range
-        local c, a = Cfg.loot_color, Cfg.loot_alpha
-        local showDist = Cfg.distance
-        for i = 1, #list do
-            local it = list[i]
-            local dx, dy, dz = it.x - cx, it.y - cy, it.z - cz
-            local d = dx * dx + dy * dy + dz * dz
-            if d <= far then
-                local sp, on = WorldToScreen(Vector3.new(it.x, it.y, it.z))
-                if on then
-                    n = n + 1
-                    local t = texts[n]
-                    local label = it.label
-                    if showDist then
-                        local meters = floor(math.sqrt(d) * 0.28 + 0.5)
-                        if it.m ~= meters then
-                            it.m = meters
-                            it.full = label .. " " .. meters .. "m"
-                        end
-                        label = it.full
+    local list = Loot.items
+    local count = #list
+    if count > #texts then count = #texts end
+    local range = Cfg.lootRange or 500
+    local far = range * range
+    local c, a = Cfg.loot_color, Cfg.loot_alpha
+    local showDist = Cfg.distance
+    for i = 1, count do
+        local it = list[i]
+        local t = texts[i]
+        local shown = false
+        local dx, dy, dz = it.x - cx, it.y - cy, it.z - cz
+        local d = dx * dx + dy * dy + dz * dz
+        if d <= far and dx * lx + dy * ly + dz * lz >= 0 then
+            local sp, on = W2S(it.v)
+            if on then
+                shown = true
+                local label = it.label
+                if showDist then
+                    local meters = floor(sqrt(d) * 0.28 + 0.5)
+                    if it.m ~= meters then
+                        it.m = meters
+                        it.full = label .. " " .. meters .. "m"
                     end
-                    txt(t, label)
-                    pos(t, floor(sp.X + 0.5), floor(sp.Y + 0.5) + it.row * 12)
-                    col(t, c)
-                    alp(t, a)
-                    vis(t, true)
-                    if n >= #texts then break end
+                    label = it.full
                 end
+                txt(t, label)
+                pos(t, floor(sp.X + 0.5), floor(sp.Y + 0.5) + it.row * 12)
+                col(t, c)
+                alp(t, a)
+                vis(t, true)
             end
         end
+        if not shown then vis(t, false) end
     end
-    for i = n + 1, #texts do vis(texts[i], false) end
+    for i = count + 1, Loot.used do vis(texts[i], false) end
+    Loot.used = count
 end
 
 task.spawn(function()
-    local foldersAt = 0
+    local foldersAt, walkAt = -100, -100
     while State.running do
         if Cfg.loot and State.active then
             local now = clock()
+            local cam = workspace.CurrentCamera
+            local cp = cam and cam.Position
+            local moved = false
+            if sane(cp) and Loot.wx then
+                local dx, dz = cp.X - Loot.wx, cp.Z - Loot.wz
+                moved = dx * dx + dz * dz > 250000
+            end
+            if now - walkAt > 30 or moved or (#Loot.ground == 0 and now - walkAt > 4) then
+                walkAt = now
+                if sane(cp) then Loot.wx, Loot.wz = cp.X, cp.Z end
+                pcall(lootWalk)
+                foldersAt = -100
+            end
             if now - foldersAt > 4 then
                 foldersAt = now
                 pcall(lootFolders)
@@ -1351,76 +1557,109 @@ task.spawn(function()
     end
 end)
 
-local Graves = { items = {}, texts = {} }
+local Graves = { items = {}, texts = {}, known = {}, used = 0 }
 API.graves = Graves
 for i = 1, 16 do Graves.texts[i] = text(13, true) end
 
-local function graveScan()
+local function graveScan(now)
+    local known = Graves.known
     local list = {}
+    local here = {}
+    local slice = clock()
     local kids = workspace:GetChildren()
     for i = 1, #kids do
         local m = kids[i]
-        if m.ClassName == "Model" then
-            local g = m:FindFirstChild("PlayerGrave")
-            if g then
-                local part = g:FindFirstChildWhichIsA("BasePart", true)
-                local p = part and part.Position
-                if sane(p) then
-                    local label = part:GetAttribute("DisplayName")
-                    if type(label) ~= "string" or label == "" then label = "Grave" end
-                    if part:GetAttribute("Empty") == true then label = label .. " (empty)" end
-                    list[#list + 1] = { x = p.X, y = p.Y + 1.5, z = p.Z, label = label }
-                    if #list >= 16 then break end
+        local addr = m.Address
+        here[addr] = true
+        local k = known[addr]
+        if k == nil or (type(k) == "number" and now >= k) then
+            k = now + 30
+            if m.ClassName == "Model" then
+                k = now + 4
+                local g = m:FindFirstChild("PlayerGrave")
+                if g then
+                    local part = g:FindFirstChildWhichIsA("BasePart", true)
+                    local p = part and part.Position
+                    if sane(p) then
+                        k = { part = part, x = p.X, y = p.Y + 1.5, z = p.Z, v = V3(p.X, p.Y + 1.5, p.Z), name = nil, tries = 0, empty = false, item = nil }
+                    else
+                        k = now + 1.5
+                    end
                 end
             end
+            known[addr] = k
         end
+        if type(k) == "table" and #list < 16 then
+            if not k.name or (k.name == "Grave" and k.tries < 4) then
+                k.tries = k.tries + 1
+                local label = k.part:GetAttribute("DisplayName")
+                k.name = (type(label) == "string" and label ~= "") and label or "Grave"
+            end
+            if not k.empty and k.part:GetAttribute("Empty") == true then k.empty = true end
+            local label = k.empty and (k.name .. " (empty)") or k.name
+            local it = k.item
+            if not it or it.label ~= label then
+                it = { x = k.x, y = k.y, z = k.z, v = k.v, label = label }
+                k.item = it
+            end
+            list[#list + 1] = it
+        end
+        if i % 4 == 0 and clock() - slice > 0.003 then
+            task.wait(1 / 240)
+            slice = clock()
+        end
+    end
+    for addr in pairs(known) do
+        if not here[addr] then known[addr] = nil end
     end
     Graves.items = list
 end
 
-local function graveDraw(cx, cy, cz)
+local function graveDraw(cx, cy, cz, lx, ly, lz)
     local texts = Graves.texts
-    local n = 0
-    if Cfg.graves then
-        local list = Graves.items
-        local range = Cfg.range or 5000
-        local far = range * range
-        local c, a = Cfg.graves_color, Cfg.graves_alpha
-        local showDist = Cfg.distance
-        for i = 1, #list do
-            local it = list[i]
-            local dx, dy, dz = it.x - cx, it.y - cy, it.z - cz
-            local d = dx * dx + dy * dy + dz * dz
-            if d <= far then
-                local sp, on = WorldToScreen(Vector3.new(it.x, it.y, it.z))
-                if on then
-                    n = n + 1
-                    local t = texts[n]
-                    local label = it.label
-                    if showDist then
-                        local meters = floor(math.sqrt(d) * 0.28 + 0.5)
-                        if it.m ~= meters then
-                            it.m = meters
-                            it.full = label .. " " .. meters .. "m"
-                        end
-                        label = it.full
+    local list = Graves.items
+    local count = #list
+    if count > #texts then count = #texts end
+    local range = Cfg.range or 5000
+    local far = range * range
+    local c, a = Cfg.graves_color, Cfg.graves_alpha
+    local showDist = Cfg.distance
+    for i = 1, count do
+        local it = list[i]
+        local t = texts[i]
+        local shown = false
+        local dx, dy, dz = it.x - cx, it.y - cy, it.z - cz
+        local d = dx * dx + dy * dy + dz * dz
+        if d <= far and dx * lx + dy * ly + dz * lz >= 0 then
+            local sp, on = W2S(it.v)
+            if on then
+                shown = true
+                local label = it.label
+                if showDist then
+                    local meters = floor(sqrt(d) * 0.28 + 0.5)
+                    if it.m ~= meters then
+                        it.m = meters
+                        it.full = label .. " " .. meters .. "m"
                     end
-                    txt(t, label)
-                    pos(t, floor(sp.X + 0.5), floor(sp.Y + 0.5))
-                    col(t, c)
-                    alp(t, a)
-                    vis(t, true)
+                    label = it.full
                 end
+                txt(t, label)
+                pos(t, floor(sp.X + 0.5), floor(sp.Y + 0.5))
+                col(t, c)
+                alp(t, a)
+                vis(t, true)
             end
         end
+        if not shown then vis(t, false) end
     end
-    for i = n + 1, #texts do vis(texts[i], false) end
+    for i = count + 1, Graves.used do vis(texts[i], false) end
+    Graves.used = count
 end
 
 task.spawn(function()
     while State.running do
         if Cfg.graves and State.active then
-            pcall(graveScan)
+            pcall(graveScan, clock())
             task.wait(1.5)
         else
             if #Graves.items > 0 then Graves.items = {} end
@@ -1431,50 +1670,60 @@ end)
 
 State.conn = RunService.RenderStepped:Connect(function()
     if not State.running then return end
-    local n = 0
-    local list = State.targets
+    local f = Frame.n + 1
+    Frame.n = f
     local cam = State.cam
-    if State.active and cam and #list > 0 then
-        local cp = cam.Position
+    local cx, cy, cz = nil, 0, 0
+    local lx, ly, lz = 0, 0, 0
+    if State.active and cam then
+        local cf = cam.CFrame
+        local cp = cf and cf.Position
         if sane(cp) then
-            local cx, cy, cz = cp.X, cp.Y, cp.Z
-            for i = 1, #list do
-                if n >= CFG.pool then break end
-                local t = list[i]
-                if (Cfg.team or not t.mate) and (Cfg.bots or not t.bot) then
-                    local s = Slots[n + 1]
-                    local okd, shown = pcall(drawTarget, s, t, cx, cy, cz)
-                    if okd and shown then
-                        n = n + 1
-                    else
-                        if not okd then State.err = tostring(shown) end
-                        hide(s)
-                    end
+            cx, cy, cz = cp.X, cp.Y, cp.Z
+            local look = cf.LookVector
+            if look then
+                local a, b, c = look.X, look.Y, look.Z
+                if type(a) == "number" and type(b) == "number" and type(c) == "number" and a == a and b == b and c == c then
+                    lx, ly, lz = a, b, c
                 end
             end
         end
     end
-    for i = n + 1, CFG.pool do hide(Slots[i]) end
-    local shown, marked = false, false
-    if State.active and cam and (Cfg.loot or Cfg.graves) then
-        local cp = cam.Position
-        if sane(cp) then
-            if Cfg.loot then
-                shown = true
-                pcall(lootDraw, cp.X, cp.Y, cp.Z)
-            end
-            if Cfg.graves then
-                marked = true
-                pcall(graveDraw, cp.X, cp.Y, cp.Z)
+    local list = State.targets
+    if cx and #list > 0 then
+        local now = clock()
+        local n = 0
+        local pool = CFG.pool
+        local team, bots = Cfg.team, Cfg.bots
+        for i = 1, #list do
+            if n >= pool then break end
+            local t = list[i]
+            if (team or not t.mate) and (bots or not t.bot) then
+                local okd, shown = pcall(drawTarget, t, now, cx, cy, cz, lx, ly, lz)
+                if okd then
+                    if shown then n = n + 1 end
+                else
+                    State.err = tostring(shown)
+                end
             end
         end
     end
-    if not shown then
+    for i = 1, CFG.pool do
+        local s = Slots[i]
+        if s.stamp ~= f then hide(s) end
+    end
+    if cx and Cfg.loot then
+        pcall(lootDraw, cx, cy, cz, lx, ly, lz)
+    elseif Loot.used > 0 then
         local texts = Loot.texts
         for i = 1, #texts do vis(texts[i], false) end
+        Loot.used = 0
     end
-    if not marked then
+    if cx and Cfg.graves then
+        pcall(graveDraw, cx, cy, cz, lx, ly, lz)
+    elseif Graves.used > 0 then
         local texts = Graves.texts
         for i = 1, #texts do vis(texts[i], false) end
+        Graves.used = 0
     end
 end)
