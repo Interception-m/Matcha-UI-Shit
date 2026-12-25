@@ -533,7 +533,7 @@ local function EspCore(E)
 
     local function walk(addr)
         local h = { map = {}, stale = false, at = os.clock(), ok = false }
-        local cm = addr and ptr(addr + 0x38)
+        local cm = addr and ptr(addr + (Off.fattr or 0x38))
         if not cm then return h end
         local first, last = ptr(cm), ptr(cm + 8)
         if not first or not last or last <= first then return h end
@@ -550,7 +550,7 @@ local function EspCore(E)
                     tries[1] = { up("<I4", hb, 17), lo + hi * TWO32, 8 }
                 else
                     local n = up("<I4", hb, 9)
-                    for _, at in ipairs({ 41, 25 }) do
+                    for _, at in ipairs({ 41 }) do
                         local lo, hi = up("<I4I4", hb, at)
                         tries[#tries + 1] = { n, lo + hi * TWO32, at - 1 }
                     end
@@ -605,7 +605,7 @@ local function EspCore(E)
         if not h or not h.ok or not h.cm then return false end
         if mr("uintptr", h.cm) ~= h.first then return true end
         if mr("uintptr", h.cell) ~= h.payload then return true end
-        return mr("uintptr", h.payload + (h.recsAt or 24)) ~= h.recs
+        return mr("uintptr", h.payload + (h.recsAt or 40)) ~= h.recs
     end
 
     local function attr(inst, name)
@@ -655,7 +655,7 @@ local function EspCore(E)
         while Feed.busy do task.wait(0.05) end
         if Feed.done then return Feed.ok, Feed.why end
         Feed.busy = true
-        local ok, text = pcall(function() return httpget("https://getvexor.fyi/offsets.hpp") end)
+        local ok, text = pcall(function() return httpget("https://akumaoffsets.pages.dev/latest/Offsets.hpp") end)
         Feed.busy = false
         if not ok or type(text) ~= "string" or #text < 1000 then return false, "the offset feed could not be fetched" end
         local missing
@@ -676,6 +676,7 @@ local function EspCore(E)
         Off.ftrans = grab("BasePart", "Transparency")
         local keep = missing
         Off.fname = grab("Instance", "NameContainer")
+        Off.fattr = grab("Instance", "AttributeContainer")
         Off.fcolormap = grab("SurfaceAppearance", "ColorMap")
         Off.fcolor = grab("BasePart", "Color3")
         Off.fchar = grab("Player", "ModelInstance")
