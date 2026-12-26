@@ -42,9 +42,8 @@ local CFG = {
     stuckAfter = 45,
     debug = false,
     donors = {
-        ["ClientSetLimitedsVisible"] = 1,
-        ["HoverInfoController"] = 2,
-        ["LimitedSwordPacksController"] = 3,
+        ["HoverInfoController"] = { rank = 1, base = 0.05, tail = { 1, 60 } },
+        ["LimitedSwordPacksController"] = { rank = 2, base = 1, tail = { 60 } },
     },
     rarityColor = {
         Normal = Color3.fromRGB(190, 186, 198), Rare = Color3.fromRGB(150, 196, 255),
@@ -92,6 +91,8 @@ local S = {
     trDelay = 120,
     trSpeed = 20,
     acOn = false,
+    wsOn = false,
+    wsValue = 100,
     ciOn = false,
     acRate = 50,
     animFrom = nil,
@@ -174,7 +175,7 @@ local function saveFavs(anim)
     pcall(writefile, CFG.dir .. (anim and "/skins_anim_favs.txt" or "/skins_favs.txt"), table.concat(t, string.char(10)))
 end
 
-local LT = { tt = 1, str = 5, tab = 6, fun = 7, ud = 8, num = 3, slen = 0x14, sdat = 0x18, lsz = 4, node = 0x28, asz = 0x08, arr = 0x20, nup = 4, utag = 3, name = 0x68 }
+local LT = { tt = 0, mk = 2, str = 5, tab = 6, fun = 7, ud = 8, num = 3, upv = 0xF, slen = 0x14, sdat = 0x18, lsz = 4, node = 0x20, asz = 0x08, arr = 0x28, nup = 6, utag = 3, name = 0x68 }
 
 local M = {}
 do
@@ -285,11 +286,13 @@ do
 
     function M.scan(pages, want, only)
         local T1, UD, FUN, TAB, UT1 = LT.tt + 1, LT.ud, LT.fun, LT.tab, LT.utag + 1
-        local NUM = LT.num
+        local STR = LT.str
         local uds, raw = {}, {}
         local c7, c14 = {}, {}
         local c3, c5 = {}, {}
         M.c3, M.c5 = c3, c5
+        local sizes = {}
+        M.sizes = sizes
         local cnt = 0
         for i = 1, #pages, 3 do
             local p, ps, bs = pages[i], pages[i + 1], pages[i + 2]
@@ -311,11 +314,13 @@ do
                     elseif tt == FUN then
                         if bs >= 0x90 and s:byte(o + 0x5D) == UD then
                             c7[#c7 + 1] = p + o
+                            sizes[p + o] = bs
                             c7[#c7 + 1] = up("<I8", s, o + 0x51)
                         end
                         if bs >= 0x100 and s:byte(o + 0x3D) == UD and s:byte(o + 0x2D) == TAB then
                             c14[#c14 + 1] = up("<I8", s, o + 0x31)
                             c14[#c14 + 1] = p + o
+                            sizes[p + o] = bs
                         end
                         local nup = (bs - 0x20) // 16
                         if nup == 3 then
@@ -330,8 +335,8 @@ do
                                 c3[#c3 + 1] = up("<I8", s, o + 0x71)
                                 c3[#c3 + 1] = 4
                             end
-                        elseif nup == 5 then
-                            if bs >= 0x70 and s:byte(o + 0x4D) == NUM and s:byte(o + 0x5D) == FUN and s:byte(o + 0x6D) == TAB then
+                        elseif nup == 4 then
+                            if bs >= 0x60 and s:byte(o + 0x2D) == STR and s:byte(o + 0x3D) == STR and s:byte(o + 0x4D) == 0 and s:byte(o + 0x5D) == FUN then
                                 c5[#c5 + 1] = p + o
                             end
                         end
@@ -341,6 +346,46 @@ do
             cnt = cnt + 1
         end
         return uds, c7, c14, raw
+    end
+
+    function M.slot(cl, k)
+        local a = cl + 0x20 + k * 16
+        local v, t = M.u64(a), M.u8(a + 12)
+        if t == LT.upv and M.okp(v) and M.u8(v + LT.tt) == LT.upv then
+            local p = M.u64(v + 8)
+            if not M.okp(p) then return nil, nil end
+            v, t = M.u64(p), M.u8(p + 12)
+        end
+        return v, t
+    end
+
+    function M.isEntry(t)
+        if not M.okp(t) or M.u8(t + LT.tt) ~= LT.tab then return false end
+        local _, a = M.field(t, "Name")
+        local _, b = M.field(t, "Type")
+        return a == LT.str and b == LT.str
+    end
+
+    function M.markAt(hits)
+        local cand = { [0] = true, true, true, true }
+        cand[LT.tt] = nil
+        local n = 0
+        for _, h in ipairs(hits) do
+            for _, a in ipairs({ h.tbl or 0, M.u64(h.addr), M.u64(h.addr + 16) }) do
+                if M.okp(a) and M.u8(a + LT.tt) < 16 then
+                    n = n + 1
+                    for q = 0, 3 do
+                        local v = cand[q] and M.u8(a + q)
+                        if v and (v == 0 or v >= 16 or bit32.band(v, 7) == 0) then cand[q] = nil end
+                    end
+                end
+            end
+        end
+        local at, c = nil, 0
+        for q = 0, 3 do
+            if cand[q] then at, c = q, c + 1 end
+        end
+        LT.mk = (n >= 4 and c == 1) and at or nil
     end
 
     function M.countRefs(pages, set)
@@ -656,6 +701,8 @@ do
         return modBase > 0 and v >= modBase and v < modBase + 0x10000000
     end
 
+    local TO = LT.tt + 1
+
     local function pageVotes(G)
         local gb = rd(G, 0x800)
         if not gb then return 0 end
@@ -757,7 +804,7 @@ do
                                     local at = data + fn + bsz
                                     local stop = data + cap * bsz
                                     while at + 8 <= stop do
-                                        if buf:byte(at + 2) ~= 0 then live = live + 1 end
+                                        if buf:byte(at + TO) ~= 0 then live = live + 1 end
                                         if q(buf, at) == pg then metas = metas + 1 end
                                         at = at + bsz
                                     end
@@ -918,7 +965,7 @@ do
                                 if off > P.data then
                                     local blk = P.data + ((off - P.data) // bsz) * bsz
                                     local sdat = off - blk
-                                    local tg = buf:byte(blk + 2)
+                                    local tg = buf:byte(blk + TO)
                                     if blk >= at and blk < stop and sdat >= 0x10 and sdat <= 0x40 and (not sdat0 or sdat == sdat0)
                                         and tg ~= 0 and (vm.strTag == nil or tg == vm.strTag) then
                                         local okLen = false
@@ -960,7 +1007,7 @@ do
                     sampled[#sampled + 1] = { buf, at, stop, bsz }
                     local lim = math.min(0x30, bsz - 8)
                     while at + bsz <= stop do
-                        local tg = buf:byte(at + 2)
+                        local tg = buf:byte(at + TO)
                         if tg ~= 0 then
                             for o = 8, lim, 8 do
                                 local v = q(buf, at + o)
@@ -995,15 +1042,15 @@ do
             local buf, at, stop, bsz = s[1], s[2], s[3], s[4]
             if bsz == cls then
                 while at + bsz <= stop do
-                    if buf:byte(at + 2) == tag then
+                    if buf:byte(at + TO) == tag then
                         local node = q(buf, at + nodeOff)
                         if node ~= dummy and isptr(node) then
                             for a = 0, 7 do
                                 local L = buf:byte(at + a + 1)
-                                if a ~= 1 and L >= 1 and L <= 24 then
+                                if a ~= TO - 1 and L >= 1 and L <= 24 then
                                     local want = (2 ^ L - 1) % 256
                                     for m = 0, 7 do
-                                        if m ~= a and m ~= 1 and buf:byte(at + m + 1) == want then
+                                        if m ~= a and m ~= TO - 1 and buf:byte(at + m + 1) == want then
                                             local key = a * 8 + m
                                             votes[key] = (votes[key] or 0) + 1
                                         end
@@ -1044,7 +1091,7 @@ do
                 if at then
                     st.tpages = st.tpages + 1
                     while at + bsz <= stop do
-                        if buf:byte(at + 2) == TT then
+                        if buf:byte(at + TO) == TT then
                             local node = up("<I8", buf, at + nodeAt)
                             if node ~= dummy and node > 0x10000 and node < TWO47 then
                                 n = n + 1
@@ -1168,7 +1215,7 @@ do
         return hits, st
     end
 
-    function M.heapFind(keys, budget, cache)
+    local function heapTry(keys, budget, cache)
         budget = budget or 3.5
         local t0 = clock()
         local info = { t = {} }
@@ -1217,6 +1264,34 @@ do
                 end
                 return false
             end
+            pcall(function()
+                local ms = game:GetService("ReplicatedStorage").Shared.LobbyLimitedSwords.NPCLobbyAnimation.Address
+                for o = 0x100, 0x1C0, 8 do
+                    local thb = rd(ms + o, 8)
+                    local th = thb and q(thb, 0) or -1
+                    local tb = isptr(th) and rd(th, 0x48)
+                    if tb then
+                        for so = 0x10, 0x40, 8 do
+                            local G = q(tb, so)
+                            local b = isptr(G) and not seen[G] and rd(G, 0x200)
+                            if b then
+                                for o2 = 8, 0x200 - 8, 8 do
+                                    local v = q(b, o2)
+                                    if v >= scA and v < scA + 0x1000 and inModule(q(b, o2 - 8)) then
+                                        seen[G] = true
+                                        byU[G + o2] = true
+                                        local c = { G = G, U = G + o2 }
+                                        if consider(c) then
+                                            vm = c
+                                            return
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
             local head = 1
             while head <= #qa and head <= 20000 and not vm do
                 local node, dep = qa[head], qd[head]
@@ -1276,6 +1351,20 @@ do
         info.cache = { job = job, vm = { G = vm.G, U = vm.U, strTag = vm.strTag, gcHeads = vm.gcHeads, ngHeads = vm.ngHeads, Tb = Tb }, P = P }
         return hits, nil, info
     end
+
+    function M.heapFind(keys, budget, cache)
+        local why, info
+        for _, tt in ipairs({ LT.tt, 0, 1, 2 }) do
+            if TO ~= tt + 1 or not why then
+                TO = tt + 1
+                local hits
+                hits, why, info = heapTry(keys, budget, cache)
+                if hits then return hits, nil, info end
+                cache = nil
+            end
+        end
+        return nil, why, info
+    end
 end
 
 local function loadFX(coll)
@@ -1321,6 +1410,7 @@ local function loadCatalog()
     local okd, lay, why = pcall(M.derive, hits, desAddr)
     L("l0 " .. ((okd and lay) and "y" or tostring(okd and why or lay)))
     M.resetCache()
+    pcall(M.markAt, hits)
     for _, h in ipairs(hits) do
         local nd = h.addr
         if M.okp(nd) and h.key == "getInstance" and M.u8(nd + 12) == LT.fun then
@@ -1435,6 +1525,53 @@ local function ensureStartPage()
     return loadCatalog() and S.startPage ~= nil
 end
 
+local function reachable(a)
+    if not LT.mk or not M.okp(a) then return false end
+    local mk = M.u8(a + LT.mk)
+    return type(mk) == "number" and bit32.band(mk, 4) ~= 0
+end
+
+local function donorLabel(cl)
+    if M.u8(cl + LT.tt) ~= LT.fun or M.u8(cl + LT.nup) ~= 4 then return nil end
+    if M.u8(cl + 0x2C) ~= LT.str or M.u8(cl + 0x3C) ~= LT.str or M.u8(cl + 0x4C) ~= 0 or M.u8(cl + 0x5C) ~= LT.fun then return nil end
+    local lbl = M.tstr(M.u64(cl + 0x20))
+    if not lbl or M.tstr(M.u64(cl + 0x30)) ~= "Thread.Every - " .. lbl then return nil end
+    return lbl
+end
+
+local function pickDonors()
+    local found, lines = {}, {}
+    for _, cl in ipairs(M.c5 or {}) do
+        local lbl = donorLabel(cl)
+        local who, ln = string.match(lbl or "", "^([^_]+)_(%d+)$")
+        local def = who and CFG.donors[who]
+        local fn = def and M.u64(cl + 0x50)
+        if def and M.okp(fn) and M.u8(fn + LT.tt) == LT.fun then
+            ln = tonumber(ln)
+            found[#found + 1] = { cl = cl, label = lbl, fn = fn, who = who, ln = ln, rank = def.rank, live = reachable(cl) and 0 or 1 }
+            lines[who] = lines[who] or {}
+            if not table.find(lines[who], ln) then table.insert(lines[who], ln) end
+        end
+    end
+    for _, l in pairs(lines) do table.sort(l) end
+    local out = {}
+    for _, d in ipairs(found) do
+        local def, l = CFG.donors[d.who], lines[d.who]
+        local fromEnd = #l - table.find(l, d.ln)
+        if #l >= #def.tail then
+            d.iv = def.tail[#def.tail - fromEnd] or def.base
+            if d.iv <= 2 then out[#out + 1] = d end
+        end
+    end
+    table.sort(out, function(x, y)
+        if x.iv ~= y.iv then return x.iv < y.iv end
+        if x.rank ~= y.rank then return x.rank < y.rank end
+        if x.live ~= y.live then return x.live < y.live end
+        return x.cl > y.cl
+    end)
+    return out
+end
+
 local function locate()
     local c = Players.LocalPlayer.Character
     if not c then return nil, "you're not spawned yet" end
@@ -1494,74 +1631,74 @@ local function locate()
             entries[#entries + 1] = t
         end
     end
+    local function fits(cl, q, bs)
+        local n = M.u8(cl + q)
+        local cap = (bs - 0x20) // 16
+        return n == cap or n == cap - 1
+    end
+    local sizeOf = M.sizes or {}
     local nupAt, nupVotes = nil, 0
     for q = 0, 7 do
-        if q ~= LT.tt and M.u8(v106 + q) == 7 then
+        if q ~= LT.tt and fits(v106, q, sizeOf[v106] or 0) then
             local votes = 0
             for i = 1, #c14, 2 do
-                if c14[i] == npcUD and M.u8(c14[i + 1] + q) == 14 then votes = votes + 1 end
+                if c14[i] == npcUD and fits(c14[i + 1], q, sizeOf[c14[i + 1]] or 0) then votes = votes + 1 end
             end
             if votes > nupVotes or (votes > 0 and votes == nupVotes and q == LT.nup) then nupAt, nupVotes = q, votes end
         end
     end
     if nupAt then LT.nup = nupAt else L("go: nz") end
+    local eqN = M.u8(v106 + LT.nup)
     local lists = 0
     for i = 1, #c14, 2 do
-        if c14[i] == npcUD and (not nupAt or M.u8(c14[i + 1] + nupAt) == 14) then
-            local cl = c14[i + 1]
-            if M.u8(cl + 0x2C) == LT.tab then addEntry(M.u64(cl + 0x20)) end
-            if M.u8(cl + 0xEC) == LT.tab then
-                local n, ap = M.arrayOf(M.u64(cl + 0xE0))
-                if n then
-                    lists = lists + 1
-                    for k = 0, n - 1 do
-                        if M.u8(ap + k * 16 + 12) == LT.tab then addEntry(M.u64(ap + k * 16)) end
+        local cl = c14[i + 1]
+        local n14 = M.u8(cl + LT.nup)
+        if c14[i] == npcUD and n14 >= 14 and n14 <= 24 and fits(cl, LT.nup, sizeOf[cl] or 0) and M.u8(cl + 0x2C) == LT.tab then
+            local first = M.u64(cl + 0x20)
+            if M.isEntry(first) then
+                addEntry(first)
+                for k = 2, n14 - 1 do
+                    local lv, lt = M.slot(cl, k)
+                    if lt == LT.tab then
+                        local n, ap = M.arrayOf(lv)
+                        if n and M.isEntry(M.u64(ap)) then
+                            lists = lists + 1
+                            for j = 0, n - 1 do
+                                if M.u8(ap + j * 16 + 12) == LT.tab and M.isEntry(M.u64(ap + j * 16)) then addEntry(M.u64(ap + j * 16)) end
+                            end
+                        end
                     end
                 end
             end
         end
     end
     L("go: f " .. lists)
-    local sig, v105s, donor = nil, {}, nil
+    local sig, v105s, donors = nil, {}, {}
     do
-        local sv, st = M.u64(v106 + 0x20 + 6 * 16), M.u8(v106 + 0x2C + 6 * 16)
-        if st == LT.tab then
-            local cr = M.tstr((M.field(sv, "_creatorRef")))
-            if cr and string.find(cr, "NPCLobbyAnimation", 1, true) then sig = sv end
+        for k = 4, math.min(eqN, 12) - 1 do
+            local sv, st = M.slot(v106, k)
+            if st == LT.tab then
+                local cr = M.tstr((M.field(sv, "_creatorRef")))
+                if cr and string.find(cr, "NPCLobbyAnimation", 1, true) then
+                    sig = sv
+                    break
+                end
+            end
         end
         if sig then
             local c3 = M.c3 or {}
             for i = 1, #c3, 3 do
                 if c3[i + 1] == sig then v105s[#v105s + 1] = { cl = c3[i], ls = c3[i + 2] } end
             end
-            local best = nil
-            local cands = {}
-            for _, cl in ipairs(M.c5 or {}) do
-                local lbl = M.upStr(cl, 0)
-                if lbl then
-                    local rank = CFG.donors[string.match(lbl, "^[^_]+") or ""]
-                    if rank then
-                        local iv = memory_read("double", cl + 0x20 + 2 * 16)
-                        local _, nt, nnd = M.field(M.u64(cl + 0x20 + 4 * 16), "n")
-                        local nargs = (nt == LT.num and nnd) and memory_read("double", nnd) or -1
-                        if type(iv) == "number" and iv > 0 and iv <= 2 and nargs == 0 then
-                            local cand = { cl = cl, label = lbl, iv = iv, rank = rank, fn = M.u64(cl + 0x50) }
-                            if M.u8(cl + 0x5C) == LT.fun and M.okp(cand.fn) then
-                                cands[#cands + 1] = cand
-                                if not best or iv < best.iv or (iv == best.iv and rank < best.rank) then best = cand end
-                            end
-                        end
-                    end
-                end
-            end
-            donor = best
-            if #cands > 0 then
+            donors = pickDonors()
+            if #donors > 0 then
                 local parts = {}
-                for _, cd in ipairs(cands) do parts[#parts + 1] = string.format("%d/%.2f", cd.rank, cd.iv) end
+                for _, cd in ipairs(donors) do parts[#parts + 1] = string.format("%d/%.2f", cd.rank, cd.iv) end
                 L("go: dn " .. table.concat(parts, " "))
             end
         end
     end
+    local donor = donors[1]
     L(string.format("go: g %d %.2fs %d %s %d %s", #pages // 3, now() - t0, #entries,
         sig and "y" or "n", #v105s, donor and "y" or "n"))
     local npcInst = npcByAddr[npcUDs[npcUD] or ""] or npcs[1]
@@ -1569,19 +1706,19 @@ local function locate()
         local pg = M.pageOf(charUD)
         local udBs = pg and M.i32(pg + 0x24)
         if not (type(udBs) == "number" and udBs >= 16 and udBs <= 256) then udBs = 32 end
-        S.fastSizes = { [udBs] = true, [0x50] = true, [0x70] = true, [0x80] = true }
-        S.v105Sizes = { [0x50] = true, [0x70] = true, [0x80] = true }
-        S.locCache = { v106 = v106, npcUD = npcUD, npc = npcInst, entries = entries, sig = sig, donor = donor, udBs = udBs,
+        S.fastSizes = { [udBs] = true, [0x50] = true, [0x60] = true, [0x80] = true }
+        S.v105Sizes = { [0x50] = true, [0x60] = true, [0x80] = true }
+        S.locCache = { v106 = v106, eqN = eqN, npcUD = npcUD, npc = npcInst, entries = entries, sig = sig, donor = donor, udBs = udBs,
             charUD = charUD, charAddr = c.Address }
     end
     return { charUD = charUD, npcUD = npcUD, v106 = v106, entries = entries, char = c, charAddr = c.Address,
-        sig = sig, v105s = v105s, donor = donor, npc = npcInst }
+        sig = sig, v105s = v105s, donor = donor, donors = donors, npc = npcInst }
 end
 
 local function cacheOk()
     local k = S.locCache
     if not (k and k.v106 and k.sig and k.npc) then return false, "c1" end
-    if M.u8(k.v106 + LT.tt) ~= LT.fun or M.u8(k.v106 + LT.nup) ~= 7 then return false, "c2" end
+    if M.u8(k.v106 + LT.tt) ~= LT.fun or M.u8(k.v106 + LT.nup) ~= k.eqN then return false, "c2" end
     if M.u8(k.v106 + 0x2C) ~= LT.tab or M.u8(k.v106 + 0x4C) ~= LT.tab then return false, "c3" end
     local _, eqt = M.field(M.u64(k.v106 + 0x40), "EquipSwordTo")
     if eqt ~= LT.fun then return false, "c4" end
@@ -1600,14 +1737,6 @@ local function cacheOk()
         if tt == LT.str and M.tstr(tv) == "Sword" then swords = swords + 1 end
     end
     if swords == 0 then return false, "c11" end
-    if not k.donor then return false, "c15" end
-    do
-        local d = k.donor
-        if M.u8(d.cl + LT.tt) ~= LT.fun or M.u8(d.cl + LT.nup) ~= 5 then return false, "c12" end
-        if M.u8(d.cl + 0x5C) ~= LT.fun or M.upStr(d.cl, 0) ~= d.label then return false, "c13" end
-        d.fn = M.u64(d.cl + 0x50)
-        if not M.okp(d.fn) then return false, "c14" end
-    end
     return true
 end
 
@@ -1642,10 +1771,13 @@ local function locateFast()
     for i = 1, #c3, 3 do
         if c3[i + 1] == k.sig then v105s[#v105s + 1] = { cl = c3[i], ls = c3[i + 2] } end
     end
+    local donors = pickDonors()
+    if #donors == 0 then return nil, "sp c15" end
+    k.donor = donors[1]
     L(string.format("go: %s %.2fs %d", warm and "q" or "h", now() - t0, #v105s))
     k.charUD, k.charAddr, k.charAt = charUD, c.Address, now()
     return { charUD = charUD, npcUD = k.npcUD, v106 = k.v106, entries = k.entries, char = c, charAddr = c.Address,
-        sig = k.sig, v105s = v105s, donor = k.donor, npc = k.npc, fast = true }
+        sig = k.sig, v105s = v105s, donor = k.donor, donors = donors, npc = k.npc, fast = true }
 end
 
 local function prewarm(why)
@@ -1920,12 +2052,6 @@ local function jnlRepair()
     return n
 end
 
-local function reachable(a)
-    if not M.okp(a) then return false end
-    local mk = M.u8(a)
-    return type(mk) == "number" and bit32.band(mk, 4) ~= 0
-end
-
 local function parkedCount(sig)
     local yt, ytt = M.field(sig, "_yieldedThreads")
     if ytt ~= LT.tab or not M.okp(yt) then return 0 end
@@ -1983,7 +2109,7 @@ local function pump(loc, fn, pred, limit)
     if not d then return false, "p3" end
     if S.armed then return false, "p4" end
     local slot = d.cl + 0x50
-    if M.u8(slot + 12) ~= LT.fun or M.u64(slot) ~= d.fn then return false, "p5" end
+    if donorLabel(d.cl) ~= d.label or M.u8(slot + 12) ~= LT.fun or M.u64(slot) ~= d.fn then return false, "p5" end
     if not (M.okp(fn) and M.u8(fn + LT.tt) == LT.fun) then return false, "p6" end
     S.armed = true
     jnlPush(slot, d.fn, fn)
@@ -1998,11 +2124,11 @@ local function pump(loc, fn, pred, limit)
             if not S.running then break end
         end
     end)
-    pcall(memory_write, "uintptr_t", slot, d.fn)
-    if M.u64(slot) ~= d.fn then
+    for _ = 1, 3 do
+        if M.u64(slot) ~= fn or M.u8(slot + 12) ~= LT.fun then break end
         pcall(memory_write, "uintptr_t", slot, d.fn)
-        L("p1")
     end
+    if M.u64(slot) ~= d.fn then L("p1") end
     jnlPop(slot)
     S.armed = false
     if not ok then
@@ -2019,9 +2145,13 @@ local function tryWake(loc, pred)
     local fn = waiterFn(loc.sig)
     if not fn then return false, "w3" end
     local cl, lst, n, ap, how = liveV105(loc)
-    if not (cl and lst and n and ap) then return false, "w4" end
-    for k = 0, n - 1 do
-        if M.u8(ap + k * 16 + 12) == LT.ud then pcall(memory_write, "int", ap + k * 16 + 12, 0) end
+    if cl and lst and n and ap then
+        for k = 0, n - 1 do
+            if M.u8(ap + k * 16 + 12) == LT.ud then pcall(memory_write, "int", ap + k * 16 + 12, 0) end
+        end
+        loc.cleared = true
+    elseif not loc.cleared then
+        return false, "w4"
     end
     local iv = tonumber(loc.donor.iv) or 1
     local lim = math.clamp(iv * 4 + 0.2, 0.4, 1.5)
@@ -2030,7 +2160,11 @@ local function tryWake(loc, pred)
         return parkedCount(loc.sig) < parked
     end, lim)
     S.pumped = (S.pumped or 0) + 1
-    L(string.format("w0 %s %d %s %s", tostring(how), n, hit and "y" or "n", tostring(why)))
+    L(string.format("w0 %s %d %s %s", tostring(how), n or 0, hit and "y" or "n", tostring(why)))
+    if not hit and loc.donors and #loc.donors > 1 then
+        loc.di = (loc.di or 1) % #loc.donors + 1
+        loc.donor = loc.donors[loc.di]
+    end
     return hit, why
 end
 
@@ -2446,7 +2580,7 @@ FX.inf = { on = false, color = { 1, 0.05, 0.1 }, sigs = nil }
 FX.sing = { on = false, color = { 0.1, 1, 0.2 }, sigs = nil }
 do
     local up, mr, mw = string.unpack, memory_read, memory_write
-    local KOFF = { ParticleEmitter = 0x160, Beam = 0xE0 }
+    local KOFF = { ParticleEmitter = 0x420, Beam = 0xE0 }
     local WAVE = { { 70, 95, 255 }, { 255, 229, 124 } }
     local CAPE = { 255, 142, 89 }
     local base = 0
@@ -2568,7 +2702,7 @@ do
                     local N = mr("uintptr", C + 0x28)
                     if okp(N) and mr("uintptr", N + 0xF0) == a then
                         local P = mr("uintptr", N + 0x158)
-                        if okp(P) and mr("uintptr", P + 0x10) == N then
+                        if okp(P) and mr("uintptr", P + 0x40) == N then
                             local ok, vt = vtOk("pe", P)
                             if ok then return P, vt end
                         end
@@ -2657,7 +2791,7 @@ do
             local P, vt = emitterDraw(a)
             if not P then return "retry" end
             local wrote, was = 0, 0
-            for _, ro in ipairs({ 0x1C8, 0x1D8 }) do
+            for _, ro in ipairs({ 0x218, 0x228 }) do
                 local rp = mr("uintptr", P + ro)
                 if okp(rp) then
                     local st = rampState(rp, k, 1, c)
@@ -2848,6 +2982,12 @@ do
     end
 
     local function derive(heads)
+        local known = { prim = 0x178, pos = 0xD4 }
+        for i = 1, #heads do
+            local p, q = heads[i].Position, mr("uintptr", heads[i].Address + known.prim)
+            local s = p and okp(q) and mr("buffer", q + known.pos, 12)
+            if type(s) == "string" and #s == 12 and near(s, 0, p) then return known end
+        end
         if #heads < 2 then return nil end
         local h1, h2 = heads[1], heads[2]
         local p1 = h1.Position
@@ -2860,7 +3000,7 @@ do
                 local pb = mr("buffer", q, 0x200)
                 if type(pb) == "string" and #pb == 0x200 then
                     for po = 0, 0x1F0, 4 do
-                        if near(pb, po, p1) then
+                        if not best and near(pb, po, p1) then
                             local q2 = mr("uintptr", h2.Address + off)
                             local p2 = h2.Position
                             local s2 = okp(q2) and mr("buffer", q2 + po, 12)
@@ -3091,6 +3231,7 @@ function S.stop()
     pcall(restorePatch)
     pcall(jnlReplay)
     pcall(animUndo)
+    pcall(function() if S.ws then S.ws.restore() end end)
     for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
     pcall(AE.clear)
     pcall(function() Library:Unload() end)
@@ -3264,6 +3405,17 @@ do
 
     effect("Infinity color", "fx_infinity", FX.inf, "fxOn", "fxColor")
     effect("Singularity color", "fx_singularity", FX.sing, "sgOn", "sgColor")
+
+    Effects:Toggle({ Name = "Win streak", Flag = "streak_on", Default = S.wsOn, Callback = function(v)
+        if not UI.ready then return end
+        S.wsOn = v == true
+    end })
+    Effects:Slider({ Name = "Streak", Flag = "streak_value", Min = 1, Max = 999, Default = S.wsValue, Decimal = 1, Callback = function(v)
+        if not UI.ready then return end
+        local n = tonumber(v)
+        if n then S.wsValue = math.clamp(math.floor(n + 0.5), 1, 999) end
+    end })
+    W.wsInfo = Effects:Label({ Message = "Streak: off" })
 
     local Trig = Box(VisualsTab, "Trigger", 0, 12, 0, 12)
     W.trKey = Trig:Toggle({ Name = "Enabled", Flag = "trigger_on", Default = S.trOn, Callback = function(v)
@@ -3664,6 +3816,179 @@ do
     end)
     if okc and conn then S.conns[#S.conns + 1] = conn end
 end
+
+local WS = { text = 0xa38, img = 0x740, on = 0x260, render = 0x2a8, orange = "rbxassetid://89658127170771", blue = "rbxassetid://75598166115655", state = "off" }
+S.ws = WS
+
+function WS.str(a)
+    local raw = memory_read("buffer", a, 32)
+    if type(raw) ~= "string" or #raw < 32 then return nil end
+    local p, _, size, cap = string.unpack("<I8I8I8I8", raw)
+    if cap < 15 or cap > 4096 or size > cap then return nil end
+    if cap == 15 then return string.sub(raw, 1, size), a, cap end
+    if p < 0x10000 or p > 0x7FFFFFFFFFFF then return nil end
+    if size == 0 then return "", p, cap end
+    local s = memory_read("buffer", p, size)
+    if type(s) ~= "string" or #s ~= size then return nil end
+    return s, p, cap
+end
+
+function WS.put(a, new, expect)
+    local cur, data, cap = WS.str(a)
+    if not cur or #new > cap then return false end
+    if expect and cur ~= expect and cur ~= new then return false end
+    if cur == new then return true end
+    for i = 1, #new do memory_write("byte", data + i - 1, string.byte(new, i)) end
+    memory_write("byte", data + #new, 0)
+    memory_write("int", a + 16, #new)
+    return true
+end
+
+function WS.at(inst, known, ok)
+    local cur = WS.str(inst.Address + known)
+    if cur and ok(cur) then return known end
+    local raw = memory_read("buffer", inst.Address, 0xC80)
+    if type(raw) ~= "string" or #raw < 0xC80 then return nil end
+    for o = 0x280, 0xC60, 8 do
+        local size, cap = string.unpack("<I8I8", raw, o + 17)
+        if cap >= 15 and cap <= 4096 and size >= 1 and size <= cap then
+            local s = WS.str(inst.Address + o)
+            if s and ok(s) then return o end
+        end
+    end
+    return nil
+end
+
+function WS.copies(v, old, new)
+    local raw = memory_read("buffer", v.Address, 0xC80)
+    if type(raw) ~= "string" or #raw < 0xC80 then return 0 end
+    local up, n, seen = string.unpack, 0, 0
+    for off = 0x280, 0xC78, 8 do
+        local p = up("<I8", raw, off + 1)
+        if p > 0x100000 and p < 0x7FF000000000 and p % 8 == 0 and seen < 260 then
+            seen = seen + 1
+            local okr, r = pcall(memory_read, "buffer", p, 0x120)
+            if okr and type(r) == "string" and #r == 0x120 then
+                for o2 = 0, 0xE0, 8 do
+                    local size, cap = up("<I8I8", r, o2 + 17)
+                    if cap == 15 and size == #old and string.sub(r, o2 + 1, o2 + size) == old and string.byte(r, o2 + size + 1) == 0 then
+                        if WS.put(p + o2, new, old) then n = n + 1 end
+                        break
+                    end
+                end
+            end
+        end
+    end
+    return n
+end
+
+function WS.find()
+    local name = Players.LocalPlayer.Name
+    for _, f in ipairs({ "Alive", "Dead" }) do
+        local fd = workspace:FindFirstChild(f)
+        local m = fd and fd:FindFirstChild(name)
+        local bb = m and m:FindFirstChild("WinStreakDisplay")
+        local main = bb and bb:FindFirstChild("Main")
+        if main then
+            local v, ic = main:FindFirstChild("Value"), main:FindFirstChild("Icon")
+            if v and ic then return bb, v, ic end
+        end
+    end
+    return nil
+end
+
+function WS.restore()
+    local key = WS.key
+    if not key then return end
+    WS.key = nil
+    local real, last, lastImg = WS.real, WS.last, WS.lastImg
+    WS.real, WS.last, WS.lastImg = nil, nil, nil
+    local bb, v, ic = WS.find()
+    if not v or v.Address ~= key then return end
+    if real and last and real ~= last and WS.str(v.Address + WS.text) == last then
+        WS.put(v.Address + WS.text, real, last)
+        WS.copies(v, last, real)
+    end
+    local n = tonumber(WS.str(v.Address + WS.text))
+    local realImg = n and (n >= 10 and WS.blue or WS.orange) or nil
+    if realImg and lastImg and realImg ~= lastImg and WS.str(ic.Address + WS.img) == lastImg then
+        WS.put(ic.Address + WS.img, realImg, lastImg)
+    end
+end
+
+function WS.step()
+    if not S.wsOn then
+        if WS.key then WS.restore() end
+        return "off"
+    end
+    local bb, v, ic = WS.find()
+    if not v then return "nosign" end
+    if WS.key ~= v.Address then
+        WS.key = v.Address
+        WS.real, WS.last, WS.lastImg = nil, nil, nil
+    end
+    local shownText = v.Text
+    local to = WS.at(v, WS.text, function(s) return s == shownText end)
+    local io = WS.at(ic, WS.img, function(s) return s == WS.orange or s == WS.blue end)
+    if not (to and io) then return "unsupported" end
+    WS.text, WS.img = to, io
+    local ta, ia = v.Address + WS.text, ic.Address + WS.img
+    local cur = WS.str(ta)
+    if not cur or v.Text ~= cur or not string.find(cur, "^%d+$") then return "unsupported" end
+    local img = WS.str(ia)
+    if img ~= WS.orange and img ~= WS.blue then return "unsupported" end
+    local on = memory_read("byte", bb.Address + WS.on)
+    if on ~= 0 and on ~= 1 then return "unsupported" end
+    local render = memory_read("uintptr", bb.Address + WS.render)
+    if on ~= 1 or type(render) ~= "number" or render == 0 then return "hidden" end
+    local want = tostring(S.wsValue)
+    if cur ~= WS.last then WS.real = cur end
+    if cur ~= want then
+        if not WS.put(ta, want, cur) then return "unsupported" end
+        WS.copies(v, cur, want)
+    end
+    WS.last = want
+    local wimg = S.wsValue >= 10 and WS.blue or WS.orange
+    if img ~= wimg and not WS.put(ia, wimg, img) then return "unsupported" end
+    WS.lastImg = wimg
+    return "on"
+end
+
+function WS.show(st)
+    local lbl = UI.w.wsInfo
+    if not lbl then return end
+    local t = "Streak: off"
+    if st == "on" then
+        t = "Streak: showing " .. tostring(S.wsValue)
+    elseif st == "hidden" then
+        t = "Streak: needs a real streak first"
+    elseif st == "nosign" then
+        t = "Streak: no sign found"
+    elseif st == "unsupported" then
+        t = "Streak: not working on this Roblox version"
+    end
+    if t ~= WS.shown then
+        WS.shown = t
+        pcall(function() lbl:SetText(t) end)
+    end
+end
+
+task.spawn(function()
+    local warned = false
+    while S.running do
+        local ok, st = pcall(WS.step)
+        if not ok then
+            if not warned then
+                warned = true
+                L("e26 " .. ecode(st))
+            end
+            st = "unsupported"
+        end
+        WS.state = st
+        WS.show(st)
+        task.wait(S.wsOn and 1 or 0.5)
+    end
+end)
 
 task.spawn(function()
     local warned = false
